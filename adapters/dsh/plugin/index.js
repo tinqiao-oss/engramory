@@ -2514,11 +2514,24 @@ async function copyStore(from, staging, fallback, made) {
     return false
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw moveError('link')
-  await fsp.mkdir(dirname(staging), { recursive: true })
+  await makeFolder(dirname(staging))
   await fsp.mkdir(staging) // not there already: a folder of the same name is not this move's
   made.staging = true
   await copyInto(from, staging, 0, { entries: 0, bytes: 0 })
   return true
+}
+
+/**
+ * The folder `dir` made, with those above it, where it is not there. One there already is fine,
+ * a drive root too: on Windows a recursive mkdir of `D:\` — the folder above a store moved to
+ * `D:\Memory` — fails with EPERM though the root is there.
+ */
+async function makeFolder(dir) {
+  try {
+    await fsp.mkdir(dir, { recursive: true })
+  } catch (error) {
+    if (!(await fsp.stat(dir).then((stat) => stat.isDirectory(), () => false))) throw error
+  }
 }
 
 /**
@@ -2558,7 +2571,7 @@ async function copyInto(src, dst, depth, budget) {
  * meanwhile is not taken for the store.
  */
 async function publish(move, copied, made) {
-  await fsp.mkdir(dirname(move.to), { recursive: true })
+  await makeFolder(dirname(move.to))
   if (!copied) {
     try {
       await fsp.mkdir(move.to)

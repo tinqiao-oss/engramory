@@ -3650,6 +3650,66 @@ test('store: with no store yet, a move names the new place and makes its folder'
     { status: 400, body: { ok: false, error: 'source', reason: 'unavailable' } })
 })
 
+/**
+ * Run `fn` while a recursive mkdir of the folder `root` fails with EPERM though it is there:
+ * what Windows does for a drive root (`D:\`, the folder above a store moved to `D:\Memory`).
+ * `denied`: a folder made right inside `root` fails too (EACCES), as where the user may not write.
+ */
+async function rootLike(root, fn, { denied = false } = {}) {
+  const mkdir = fs.promises.mkdir
+  fs.promises.mkdir = function (p, options, ...rest) {
+    if (typeof p === 'string' && options?.recursive === true && resolve(p) === resolve(root)) {
+      return Promise.reject(Object.assign(new Error(`EPERM: operation not permitted, mkdir '${p}'`), { code: 'EPERM' }))
+    }
+    if (denied && typeof p === 'string' && dirname(resolve(p)) === resolve(root)) {
+      return Promise.reject(Object.assign(new Error(`EACCES: permission denied, mkdir '${p}'`), { code: 'EACCES' }))
+    }
+    return mkdir.call(this, p, options, ...rest)
+  }
+  syncBuiltinESMExports()
+  try {
+    return await fn()
+  } finally {
+    fs.promises.mkdir = mkdir
+    syncBuiltinESMExports()
+  }
+}
+
+test('store: moved to a folder right under a drive root, which Windows will not make with mkdir -p', async () => {
+  const { home, dir } = homeStore('mv-root')
+  const before = treeOf(dir)
+  const root = scratch('mv-root-to') // stands for `D:\`
+  const to = join(root, 'AI记忆')
+  const m = storeMount(home)
+  const moved = await rootLike(root, () => m.move(to))
+  assert.equal(moved.status, 200, JSON.stringify(moved.body))
+  assert.deepEqual(treeOf(to), before, 'every file, as it was')
+  assert.deepEqual(treeOf(moved.body.backup), before, 'and the old store kept whole')
+  assert.deepEqual(pointerIn(home), { version: 1, store: to, retired: [dir] })
+  assert.deepEqual(fs.readdirSync(root), ['AI记忆'], 'no copy left beside it')
+
+  // no store yet: the new place's folder is made all the same
+  const none = scratch('mv-root-none')
+  const root2 = scratch('mv-root-none-to')
+  const to2 = join(root2, 'Engramory')
+  const m2 = storeMount(none)
+  assert.deepEqual((await rootLike(root2, () => m2.move(to2))).body, { ok: true, to: to2 })
+  assert.deepEqual(pointerIn(none), { version: 1, store: to2, retired: [join(none, '.engramory-memory')] })
+  assert.deepEqual(fs.readdirSync(to2), [])
+})
+
+test('store: a drive root the copy cannot be made in still stops the move, and the store stays where it was', async () => {
+  const { home, dir } = homeStore('mv-root-denied')
+  const before = treeOf(dir)
+  const root = scratch('mv-root-denied-to')
+  const m = storeMount(home)
+  const moved = await rootLike(root, () => m.move(join(root, 'AI记忆')), { denied: true })
+  assert.deepEqual(moved, { status: 500, body: { ok: false, error: 'failed', detail: 'EACCES' } })
+  assert.deepEqual(treeOf(dir), before, 'the store where it was')
+  assert.equal(fs.existsSync(join(home, POINTER)), false, 'not switched')
+  assert.deepEqual(fs.readdirSync(root), [], 'nothing left there')
+})
+
 test('store: a move the home\'s file could not name is refused, and nothing is written', async () => {
   // a dsh home so deep that its default place is past the depth the home's file may name
   const home = join(scratch('mv-deep'), ...Array.from({ length: 32 }, () => 'd'))

@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
     /** How long the page waits on a move: the plugin answers once it is done (up to 256 MB copied). */
     const MOVE_WAIT_MS = 10 * 60 * 1000
     /** This plugin's version, for the feedback footer; a test keeps it equal to package.json's. */
-    const VERSION = '2.1.1'
+    const VERSION = '2.1.2'
     /** Where feedback goes: a new issue on the repository, or the project's mailbox. Opening
      * the link is the browser's (the desktop app hands it to the system's); the footer submits
      * nothing by itself. */

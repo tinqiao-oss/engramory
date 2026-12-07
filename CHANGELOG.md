@@ -6,6 +6,18 @@ All notable changes to Engramory. Versions from 0.1.3 onward are git tags (0.1.0
 says what it promises; before that the plugin had its own (0.1.0–0.3.0). Off Claude
 Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
+## 2.1.2 — 2026-12-08
+
+On Windows, the dsh plugin now moves the store to a folder right under a drive root.
+
+- **dsh: on Windows, moving the store to a folder right under a drive root failed.** A
+  move to `D:\Memory` — typed, or `D:\Engramory` from choosing a drive that is not empty
+  in the folder chooser — stopped with *Not moved: A file operation failed. (EPERM)* before
+  anything was copied, the store staying where it was. The move makes sure the folder
+  above the new place is there, and Node's recursive mkdir of a Windows drive root fails
+  with EPERM though the root is there; a folder found there now counts as there. A move
+  deeper down, such as to `D:\Sync\Memory`, was not affected.
+
 ## 2.1.1 — 2026-11-23
 
 The dsh plugin's companion mode switch, atop the memory page, now just switches.
