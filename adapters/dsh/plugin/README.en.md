@@ -36,8 +36,8 @@ which is general-purpose agent memory: Claude Code, Codex and others can use the
 
 ## Install
 
-Needs Node.js 22.12+ (what dsh itself needs) and `pnpm` on PATH (dsh's plugin command uses
-it). In dsh's desktop app you can also search for `dsh-engramory` on the Plugins page.
+Needs the Node.js dsh itself needs (dsh 0.3: 24.22.3 or a later 24, or 26.13.1 and up) and
+`pnpm` on PATH (dsh's plugin command uses it). In dsh's desktop app you can also search for `dsh-engramory` on the Plugins page.
 
 ```sh
 dsh plugin --profile <name> add dsh-engramory
@@ -46,7 +46,7 @@ dsh plugin --profile <name> add dsh-engramory
 To uninstall, use `remove` instead of `add`.
 
 **Name the version to upgrade**, as in `dsh plugin --profile <name> add
-dsh-engramory@2.1.2`: by name alone, pnpm 11 (the desktop app's own included) by default
+dsh-engramory@2.2.0`: by name alone, pnpm 11 (the desktop app's own included) by default
 installs only a version published at least 24 hours ago. From dsh 0.2.2 the desktop
 app's Plugins page has an *Update* for *Engramory memory*; before that there is none:
 uninstall it, then search for `dsh-engramory@<version>` and install that. Restart dsh
@@ -216,7 +216,7 @@ caps in force. A patch replaces the row's whole `config`, so list every key you 
 | `indexName` | `MEMORY.md` | The file name treated as the index. The cap matches it case-insensitively; sending the index needs the exact name on a case-sensitive filesystem (Linux, say). |
 | `maxLines` | `200` | Line cap for the index. |
 | `maxBytes` | `25600` | UTF-8 byte cap for the index (25 KB). |
-| `indexPath` | unset | The one index to use: absolute, or relative to the session's directory. Unset, a `MEMORY.md` in any project is capped as an index; a store outside the default places also needs it to be found. |
+| `indexPath` | unset | The one index to use: absolute (it may start with `~/`), or relative to the session's directory. Unset, a `MEMORY.md` in any project is capped as an index; a store outside the default places also needs it to be found. |
 | `registerSkill` | `true` | `false` skips the built-in rules; the cap and the index sent along stay. |
 | `injectIndex` | `true` | `false` stops sending the index; the AI reads it instead. |
 | `compactionReminder` | `true` | `false` stops the reminder to save before dsh compacts. The plugin works out where dsh will compact from dsh's own compaction settings (on dsh 0.2 with DeepSeek's defaults, about 69% of the window, not 80%) and reminds at 85% of that. A best effort: a conversation that grows past the gap in one step goes unreminded; with no compaction, or automatic compaction off, there is no reminder. |
@@ -232,6 +232,7 @@ caps in force. A patch replaces the row's whole `config`, so list every key you 
 | The write grows the index past a cap | **deny**, with the numbers and what to compact |
 | The index is over a cap and the write shrinks it or keeps its size | allow, so compaction can go step by step (210 → 205 → 198) |
 | A partial edit whose result can be worked out: `edit` (`old_string`/`new_string`), `str_replace_editor`'s replace (`old_str`/`new_str`) and `insert` | its result is worked out first, then judged as above; each tool from the arguments it uses and the way it matches |
+| A patch over several files, `apply_patch` (on by default from dsh 0.3) | the index's size is worked out from the lines the patch adds to it and takes out, then judged as in the first three rows; an index it would put past a cap refuses the whole patch, and its other files stay as they were |
 | A partial edit whose result cannot be worked out (arguments missing or not recognised) | deny on an over-cap index, else allow |
 | The index is missing, unreadable, or not a regular file | a whole-file write is judged as if it were empty; a partial edit passes |
 | The index is past the read limit (`min(16 MiB, max(1 MiB, 4 × maxBytes))`) | not read whole: a whole-file write is judged on bytes alone; a partial edit passes |
@@ -244,13 +245,11 @@ writable. This table is pinned by `node --test` in CI.
 
 ## Known limits
 
-- **Only dsh's file tools are capped:** `write`, `edit`, and the `str_replace_editor`
-  some versions and presets carry; a tool of the same name from another plugin is
-  judged the same way. Not `apply_patch`, which dsh offers from 0.2.2-alpha.3 and leaves
-  off by default: its paths are in the patch text, which the cap does not read (it is
-  still kept off a store while the store moves). Shell tools, MCP file tools and external
-  editors go past it: run
-  `engramory_check.py` after editing the index and `engramory_doctor.py` now and then.
+- **Only dsh's file tools are capped:** `write`, `edit`, `apply_patch`, and the
+  `str_replace_editor` some versions and presets carry; a tool of the same name from
+  another plugin is judged the same way. Shell tools, MCP file tools and external editors
+  go past it: run `engramory_check.py` after editing the index and `engramory_doctor.py`
+  now and then.
 - **The global store is found where the memory page put it.** Moved there by hand, it
   is not (move it back and use the memory page, or set `indexPath`); for a project store
   that links out of the project, set `indexPath`. A project's root is found by

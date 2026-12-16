@@ -512,6 +512,176 @@ test('an edit is sized as dsh writes it back: no BOM, and no doubled CR at a sea
   }), undefined, 'dsh writes 25600 bytes, not 25601')
 })
 
+// --- apply_patch: dsh's multi-file patch tool, on by default from dsh 0.2.3-alpha.2 ---
+
+const patch = (...lines) => ({
+  name: 'apply_patch', arguments: { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') },
+})
+const plus = (n, tag = 'new') => Array.from({ length: n }, (_, i) => `+- ${tag} ${i}`)
+/** A fresh folder holding an index of `lines` lines, and the guard over it. */
+function patched(tag, text = `${big(190)}\n`, config = {}) {
+  const dir = scratch(tag)
+  const path = join(dir, INDEX)
+  if (text !== null) writeFileSync(path, text, 'utf8')
+  return { dir, path, guard: mount(config).guard }
+}
+
+test('apply_patch: an index it creates or updates past the cap is refused, and nothing else is', () => {
+  const { dir, path, guard } = patched('patch-cap')
+  // dsh 0.3.0-rc.3 wrote each of these to disk while the guard read only `write` and `edit`
+  const created = guard(patch(`*** Add File: ${join(dir, 'other', INDEX)}`, ...plus(260)))
+  assert.match(created ?? '', /over the Engramory index cap \(260 lines > 200\)/)
+  assert.match(created, /Nothing in this patch was applied\.$/)
+  assert.match(guard(patch(`*** Update File: ${path}`, '@@', ' - line 3', ...plus(11))) ?? '', /201 lines > 200/)
+  // within the cap, and any other file at any size: none of the guard's business
+  assert.equal(guard(patch(`*** Update File: ${path}`, '@@', ' - line 3', ...plus(10))), undefined)
+  assert.equal(guard(patch(`*** Add File: ${join(dir, 'note.md')}`, ...plus(900))), undefined)
+  // a note and its pointer in one patch, the everyday save: judged on the index alone
+  const save = (n) => patch(`*** Add File: ${join(dir, 'n.md')}`, ...plus(900), `*** Update File: ${path}`, '@@', ...plus(n))
+  assert.equal(guard(save(1)), undefined)
+  assert.match(guard(save(11)) ?? '', /201 lines > 200/)
+  // the calls dsh refuses itself
+  for (const args of [{}, { input: 7 }, { input: '' }, { input: 'nonsense' }, { patch: 'x' }]) {
+    assert.equal(guard({ name: 'apply_patch', arguments: args }), undefined)
+  }
+})
+
+test('apply_patch: an over-cap index can be compacted by patch, and only grown is refused', () => {
+  const { path, guard } = patched('patch-shrink', `${big(230)}\n`)
+  const minus = (from, to) => big(230).split('\n').slice(from, to).map((l) => `-${l}`)
+  assert.equal(guard(patch(`*** Update File: ${path}`, '@@', ...minus(0, 5), '+- merged')), undefined, 'smaller, still over')
+  assert.equal(guard(patch(`*** Update File: ${path}`, '@@', ...minus(0, 1), '+- line O')), undefined, 'the same size')
+  assert.match(guard(patch(`*** Update File: ${path}`, '@@', ...minus(0, 1), ...plus(2))) ?? '', /231 lines > 200/)
+  // hunks, and operations on one file, are judged by what they come to together
+  assert.equal(guard(patch(`*** Update File: ${path}`, '@@', ...plus(3), '@@', ...minus(0, 9))), undefined)
+  assert.equal(guard(patch(`*** Update File: ${path}`, '@@', ...plus(3), `*** Update File: ${path}`, '@@', ...minus(0, 9))), undefined)
+  assert.equal(guard(patch(`*** Add File: ${path}`, ...plus(220))), undefined, 'a whole rewrite that shrinks it')
+  assert.equal(guard(patch(`*** Delete File: ${path}`)), undefined)
+  assert.match(guard(patch(`*** Delete File: ${path}`, `*** Add File: ${path}`, ...plus(231))) ?? '', /231 lines > 200/)
+})
+
+test('apply_patch: bytes are counted as dsh writes them back, in the file\'s own line endings', () => {
+  const wide = Array.from({ length: 100 }, (_, i) => `- ${i} 记忆`)
+  const lfSize = Buffer.byteLength(`${wide.join('\n')}\n`)
+  const add = '+- 记'
+  const after = lfSize + Buffer.byteLength(add)
+  const run = (text, maxBytes) => {
+    const { path, guard } = patched('patch-bytes', text, { maxBytes })
+    return guard(patch(`*** Update File: ${path}`, '@@', add))
+  }
+  assert.equal(run(`${wide.join('\n')}\n`, after), undefined)
+  assert.match(run(`${wide.join('\n')}\n`, after - 1) ?? '', new RegExp(`${after} bytes > ${after - 1}`))
+  // no newline at the end: dsh ends the last line before it adds one
+  assert.equal(run(wide.join('\n'), after), undefined)
+  assert.notEqual(run(wide.join('\n'), after - 1), undefined)
+  // CRLF: one byte more a line, the added one included; a BOM is not written back
+  assert.equal(run(`${wide.join('\r\n')}\r\n`, after + 101), undefined)
+  assert.match(run(`${wide.join('\r\n')}\r\n`, after + 100) ?? '', new RegExp(`${after + 101} bytes > ${after + 100}`))
+  assert.equal(run(`\ufeff${wide.join('\n')}\n`, after), undefined)
+})
+
+test('apply_patch: a file moved onto the index is the index, with what the patch did to it first', () => {
+  const { dir, path, guard } = patched('patch-move')
+  const draft = join(dir, 'draft.md')
+  const move = (from, to, ...hunk) => [`*** Update File: ${from}`, `*** Move to: ${to}`, '@@', ...hunk]
+  writeFileSync(draft, `${big(199)}\n`, 'utf8')
+  assert.equal(guard(patch(...move(draft, path, ' - line 3', '+- one more'))), undefined)
+  assert.match(guard(patch(...move(draft, path, ' - line 3', ...plus(2)))) ?? '', /201 lines > 200/)
+  const twice = join(dir, 'draft-2.md')
+  assert.match(guard(patch(`*** Add File: ${twice}`, ...plus(260), ...move(twice, path, ' - new 3'))) ?? '', /260 lines > 200/)
+  assert.match(guard(patch(`*** Update File: ${draft}`, '@@', ...plus(9), ...move(draft, path, ' - line 3'))) ?? '', /208 lines > 200/)
+  // moved away, the index is whatever is put there after it
+  assert.equal(guard(patch(...move(path, join(dir, 'old.md'), ' - line 3', ...plus(90)))), undefined)
+  assert.equal(guard(patch(...move(path, join(dir, 'old.md'), ' - line 3'), `*** Add File: ${path}`, ...plus(20))), undefined)
+})
+
+test('apply_patch: read as dsh\'s parser reads it — headers, context that looks like one, a heredoc, CRLF', () => {
+  const { dir, path, guard } = patched('patch-parse')
+  const refused = (input, why) => assert.match(guard({ name: 'apply_patch', arguments: { input } }) ?? '', /index cap/, why)
+  const grow = plus(60).join('\n')
+  refused(`\n  *** Begin Patch\n  *** Add File: ${join(dir, 'a', INDEX)}  \n${plus(260).join('\n')}\n*** End Patch  \n`, 'padded')
+  refused(`<<'EOF'\n*** Begin Patch\n*** Update File: ${path}\n@@\n${grow}\n*** End Patch\nEOF`, 'heredoc')
+  refused(`*** Begin Patch\r\n*** Update File: ${path}\r\n@@\r\n${plus(60).join('\r\n')}\r\n*** End Patch\r\n`, 'CRLF')
+  refused(`*** Begin Patch\n*** Update File: ${path}\u0085\n@@ - line 3\n${grow}\n*** End of File\n*** End Patch`, 'U+0085')
+  refused(`*** Begin Patch\n*** Update File: ${path}\n@@\n *** Update File: ${join(dir, 'x.md')}\n${grow}\n*** End Patch`,
+    'a context line that spells a header is the index\'s still')
+  refused(`<<EOF\n*** Begin Patch\n*** Update File: ${path}\n@@\n${plus(11).join('\n')}\n*** End Patch\n-EOF`,
+    'a heredoc\'s end is not a line taken out')
+  // U+FEFF is part of a name to dsh, and a `\r\r\n` ends a line whole
+  assert.equal(guard(patch(`*** Add File: ${join(dir, 'z', INDEX)}\ufeff`, ...plus(260))), undefined)
+  const fit = `+${'x'.repeat(25599)}`
+  assert.equal(guard(patch(`*** Add File: ${join(dir, 'b', INDEX)}`, `${fit}\r\r`)), undefined)
+  assert.match(guard(patch(`*** Add File: ${join(dir, 'b', INDEX)}`, `${fit}x`)) ?? '', /25601 bytes/)
+  // a note whose added lines spell out a patch of the index is only a note
+  assert.equal(guard(patch(`*** Add File: ${join(dir, 'how-to.md')}`, `+*** Update File: ${path}`, ...plus(260))), undefined)
+})
+
+test('apply_patch: the index by whatever name the patch reaches it', (t) => {
+  const { dir, path } = patched('patch-name')
+  mkdirSync(join(dir, 'sub'))
+  const grow = ['@@', ...plus(60)]
+  // relative to the session's directory, as dsh resolves it
+  const { guard } = mount({}, { workingDirectory: sessionDirs() })
+  const session = { agent: { session: { cwd: dir } } }
+  assert.match(guard({ ...patch(`*** Update File: ${INDEX}`, ...grow), ...session }) ?? '', /250 lines > 200/)
+  assert.match(guard({ ...patch(`*** Update File: ./sub/../${INDEX.toLowerCase()}`, ...grow), ...session }) ?? '',
+    process.platform === 'linux' ? /^$/ : /250 lines > 200/)
+  // pinned: that file only, under the store's own name for it
+  const pinned = mount({ indexPath: path }).guard
+  assert.match(pinned(patch(`*** Update File: ${path}`, ...grow)) ?? '', /250 lines > 200/)
+  assert.equal(pinned(patch(`*** Add File: ${join(dir, 'b', INDEX)}`, ...plus(260))), undefined)
+  // two names of one file in one patch are one file
+  assert.match(mount().guard(patch(`*** Update File: ${path}`, '@@', ...plus(6),
+    `*** Update File: ${dir}/sub/../${INDEX}`, '@@', ...plus(6))) ?? '', /202 lines > 200/)
+  const link = fileLink(path, join(dir, 'idx.md'))
+  if (link === null) return t.diagnostic('no symlink privilege here: the link case was not run')
+  assert.match(mount().guard(patch(`*** Update File: ${link}`, ...grow)) ?? '', /250 lines > 200/)
+})
+
+test('apply_patch: an index that cannot be measured is let through, as for an edit', () => {
+  const missing = patched('patch-missing', null)
+  assert.equal(missing.guard(patch(`*** Update File: ${missing.path}`, '@@', ...plus(260))), undefined, 'dsh finds no file to patch')
+  const huge = patched('patch-huge', `${'x'.repeat(1024 * 1024)}\n`)
+  assert.equal(huge.guard(patch(`*** Update File: ${huge.path}`, '@@', ...plus(260))), undefined)
+  assert.equal(huge.guard(patch(`*** Add File: ${huge.path}`, ...plus(260))), undefined, 'a rewrite that shrinks it')
+})
+
+test('an index under the user\'s home is measured where dsh writes it, `~/` and all', () => {
+  const home = scratch('tilde')
+  const dir = join(home, 'mem')
+  const path = join(dir, INDEX)
+  mkdirSync(dir)
+  const put = (n) => writeFileSync(path, `${big(n)}\n`, 'utf8')
+  const tilde = `~/mem/${INDEX}`
+  const edit = (file) => ({ name: 'edit', arguments: { file_path: file, old_string: '- line 3\n', new_string: `- line 3\n${big(5)}\n` } })
+  const write = (n) => ({ name: 'write', arguments: { file_path: tilde, content: `${big(n)}\n` } })
+  const name = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const was = process.env[name]
+  process.env[name] = home
+  try {
+    // by its name, and pinned: under its full path, or as the config spells it with `~`
+    for (const config of [{}, { indexPath: path }, { indexPath: tilde }]) {
+      const { guard } = mount(config)
+      put(198)
+      assert.match(guard(edit(tilde)) ?? '', /203 lines > 200/)
+      assert.match(guard(edit(path)) ?? '', /203 lines > 200/)
+      assert.match(guard(patch(`*** Update File: ${tilde}`, '@@', ...plus(3))) ?? '', /201 lines > 200/)
+      if (process.platform === 'win32') assert.match(guard(edit(`~\\mem\\${INDEX}`)) ?? '', /203 lines > 200/)
+      put(230)
+      assert.equal(guard(write(220)), undefined, 'a compaction, still over')
+      assert.match(guard(write(231)) ?? '', /231 lines > 200/)
+    }
+    // only a leading `~` is the home: `~name` and a `~` further on are names
+    put(198)
+    const pinned = mount({ indexPath: path }).guard
+    assert.equal(pinned({ name: 'write', arguments: { file_path: `~x/mem/${INDEX}`, content: big(260) } }), undefined)
+    assert.equal(pinned({ name: 'write', arguments: { file_path: `./~/mem/${INDEX}`, content: big(260) } }), undefined)
+  } finally {
+    if (was === undefined) delete process.env[name]
+    else process.env[name] = was
+  }
+})
+
 test('an unsimulable partial on an over-cap index is refused, naming the open door', () => {
   const dir = mkdtempSync(join(tmpdir(), 'engramory-dsh-'))
   const path = join(dir, INDEX)
@@ -2768,8 +2938,17 @@ const openerStub = (opened) => ({
   },
 })
 
-/** A mount with dsh's web server and, when given, its workspace registry and session controller. */
-function memoryMount(config = {}, { workspaces, opener } = {}) {
+/** The same two calls where dsh has had them since 0.2.3-alpha.3: its `desktopFiles` service. */
+const filesStub = (opened) => {
+  const { canOpenWorkspacePath: canOpen, openWorkspacePath: open } = openerStub(opened)
+  return { canOpen, open }
+}
+
+/**
+ * A mount with dsh's web server and, when given, its workspace registry and what opens files:
+ * the session controller (`opener`), or `desktopFiles` (`files`).
+ */
+function memoryMount(config = {}, { workspaces, opener, files } = {}) {
   const m = mount(config)
   const routes = []
   const opened = []
@@ -2778,6 +2957,7 @@ function memoryMount(config = {}, { workspaces, opener } = {}) {
     m.mountLate('workspaceRegistry', { list: () => { lists++; return workspaces } })
   }
   if (opener !== undefined) m.mountLate('sessionController', opener === true ? openerStub(opened) : opener)
+  if (files !== undefined) m.mountLate('desktopFiles', files === true ? filesStub(opened) : files)
   m.mountLate('connection', { fetch: { register: (route) => { routes.push(route); return async () => {} } } })
   const route = routes.find((r) => r.path === '/api/engramory/memory')
   const call = async (method = 'GET', body) => {
@@ -3334,6 +3514,29 @@ test('memory POST opens a note, the index, an archived note by its real path; sh
     rmSync(join(dir, INDEX))
     assert.equal((await m.call('POST', { store: 'user' })).status, 404)
     assert.equal(m.opened.length, 4)
+  })
+})
+
+test('memory page: opens through dsh\'s desktopFiles, where the session controller no longer can', async () => {
+  const { home, dir } = globalStore('mem-files')
+  writeFileSync(join(dir, 'a.md'), noteOf('user'), 'utf8')
+  const real = realpathSync.native(dir)
+  await withHomeAsync(home, async () => {
+    // dsh 0.3: a session controller is there, without the two calls
+    const m = memoryMount({}, { files: true, opener: {} })
+    assert.equal((await m.call()).body.canOpen, true)
+    assert.equal((await m.call('POST', { store: 'user', file: 'a.md' })).status, 200)
+    assert.equal((await m.call('POST', { store: 'user' })).body.revealed, true)
+    assert.deepEqual(m.opened, [{ path: join(real, 'a.md') }, { path: join(real, INDEX), action: 'reveal' }])
+    // called as methods of the service: dsh's read their own fields
+    const own = { allowed: true, seen: [], canOpen() { return this.allowed }, async open(request) { this.seen.push(request) } }
+    assert.equal((await memoryMount({}, { files: own }).call('POST', { store: 'user', file: 'a.md' })).status, 200)
+    assert.equal(own.seen.length, 1)
+    for (const files of [{}, { canOpen: () => false, open: async () => {} }, { canOpen: () => { throw new Error('x') }, open: async () => {} }]) {
+      const none = memoryMount({}, { files })
+      assert.equal((await none.call()).body.canOpen, false)
+      assert.equal((await none.call('POST', { store: 'user', file: 'a.md' })).status, 409)
+    }
   })
 })
 

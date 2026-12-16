@@ -29,10 +29,10 @@ with details and a minimal repro. We aim to acknowledge within a few business da
   (`SKILL.md` §5).
 - **The index caps are size nudges, not security controls.** The Claude Code hook
   fails open on unexpected input (it must never brick editing) and sees only
-  `Edit | Write | MultiEdit`; the dsh plugin sees only dsh's own file tools, and not
-  `apply_patch` (dsh 0.2.2-alpha.3 on, off by default), whose paths are in its patch
-  text. Shell tools (Bash, PowerShell, background commands), MCP file tools, external
-  editors and sync clients go past both.
+  `Edit | Write | MultiEdit`; the dsh plugin sees only dsh's own file tools (`write`,
+  `edit`, `str_replace_editor` and, from 2.2.0, `apply_patch`). Shell tools (Bash,
+  PowerShell, background commands), MCP file tools, external editors and sync clients go
+  past both.
 - **The dsh plugin gives the memory to every conversation, in every profile of a dsh
   home.** A bridge that brings other people in (a chat bot, say) brings them to the
   memory too: run it under a dsh home of its own (`DSH_HOME`), or without Engramory —

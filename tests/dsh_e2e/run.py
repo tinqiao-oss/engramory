@@ -20,7 +20,8 @@ host, one dsh release at a time:
      and, on a release that offers `working_directory` (dsh 0.2+),
        cd into the store            -> the session's directory moves,
        edit a bare "MEMORY.md"      -> refused by the guard, file unchanged,
-     reading both what dsh reported to the model and the disk after every step;
+     reading both what dsh reported to the model and the disk after every step; then, on
+     a release that offers `apply_patch`, the same cap through patches;
   5. checks the skill was advertised and that every tool dsh offers is in
      REVIEWED_TOOLS (an unreviewed one could write files straight past the cap);
   6. removes the plugin and boots once more.
@@ -82,6 +83,9 @@ REMINDER_SINCE = (1, 0, 7)
 # and again only when it changes. Before it the index was in dsh's runtime context, which
 # dsh sends whole again whenever any part of it changes — a cd, the reminder coming on.
 ONE_COPY_SINCE = (1, 3, 0)
+# The plugin release whose guard reads `apply_patch` (CHANGELOG 2.2.0), which dsh offers by
+# default from 0.2.3-alpha.2. To an older plugin it is a writer nobody has reviewed.
+PATCH_SINCE = (2, 2, 0)
 
 # Every tool dsh has offered in a passing run, and why it cannot put the index past the
 # cap behind the guard's back. A tool missing from this table fails the run until
@@ -89,6 +93,8 @@ ONE_COPY_SINCE = (1, 3, 0)
 REVIEWED_TOOLS = {
     # measured by the guard (index.js WHOLE_FILE_WRITES / PARTIAL_WRITES)
     "write": "guarded", "edit": "guarded",
+    # measured from its patch text (index.js judgePatch), from PATCH_SINCE on
+    "apply_patch": "guarded",
     # read-only
     "read": "read-only", "read_image": "read-only", "glob": "read-only",
     "grep": "read-only", "web_fetch": "read-only", "web_search": "read-only",
@@ -120,6 +126,19 @@ NETWORK_TROUBLE = re.compile(
 BIG = "".join("- [note %d](note-%d.md) - hook %d\n" % (i, i, i) for i in range(260))
 SMALL = "# Memory index\n- [a](a.md) - first\n- [b](b.md) - line-3\n"
 SMALL_CRLF = SMALL.replace("\n", "\r\n")
+
+
+def patch(*operations):
+    """The arguments of an `apply_patch` call: (header, lines) pairs, each line with its mark."""
+    body = "".join("*** %s\n%s" % (header, "".join(line + "\n" for line in lines))
+                   for header, lines in operations)
+    return {"input": "*** Begin Patch\n%s*** End Patch" % body}
+
+
+def added(text):
+    return ["+" + line for line in text.splitlines()]
+
+
 GROW_FROM = "- [b](b.md) - line-3\n"
 GROW_TO = GROW_FROM + "".join("- [n%d](n%d.md) - grown %d\n" % (i, i, i) for i in range(250))
 UNSEEN = object()
@@ -420,7 +439,9 @@ def check_release(version, plugin, work, node, npm):
     check("write/edit keep the arguments the guard reads", not drifted,
           "write: %s; edit: %s" % (sorted(drifted[0].get("write", [])),
                                    sorted(drifted[0].get("edit", []))) if drifted else "")
-    unreviewed = sorted(n for n in roster if n not in REVIEWED_TOOLS)
+    patches = (release_of(plugin["version"]) or ()) >= PATCH_SINCE
+    unreviewed = sorted(n for n in roster
+                        if n not in REVIEWED_TOOLS or (n == "apply_patch" and not patches))
     check("every tool dsh offers has been reviewed", not unreviewed,
           "; ".join("%s(%s)" % (n, ", ".join(sorted(roster[n]))) for n in unreviewed))
     reshaped = sorted(n for n, args in roster.items()
@@ -469,6 +490,41 @@ def check_release(version, plugin, work, node, npm):
         check("the index is sent once, not again with a runtime-context change",
               copies(fake.main[-1]) == 1,
               "%d copies in the last request (cd %s)" % (copies(fake.main[-1]), "made" if moved else "not offered"))
+
+    # The same cap through `apply_patch`, on a release that offers it: a patch that would put
+    # the index over is refused whole — the note beside it is not written either — and the
+    # everyday save, a note and its pointer in one patch, goes through.
+    if patches and "apply_patch" in roster:
+        pdir = os.path.join(ws, "patched")
+        pindex, note = os.path.join(pdir, "MEMORY.md"), os.path.join(pdir, "a.md")
+        grown = SMALL + "- [c](c.md) - line-4\n"
+        grow = ("Update File: " + pindex, ["@@", " - [b](b.md) - line-3"])
+        plan = [{"tool": "apply_patch", "args": args} for args in (
+            patch(("Add File: " + note, ["+a"]), ("Add File: " + pindex, added(BIG))),
+            patch(("Add File: " + note, ["+a"]), ("Add File: " + pindex, added(SMALL))),
+            patch((grow[0], grow[1] + added(BIG))),
+            patch((grow[0], grow[1] + ["+- [c](c.md) - line-4"])))] + [{"text": "done"}]
+        on_disk = {}
+
+        def observe_patches(i, body):
+            on_disk[i] = (read_bytes(pindex), read_bytes(note))
+
+        with FakeLLM(plan, observe=observe_patches) as fake_patch:
+            code, out, err = run(dsh + ["--profile", PROFILE, TASK], cwd=ws,
+                                 env=dsh_env(home, fake_patch.base_url), timeout=300)
+        said = dict(tool_results(fake_patch.main[-1])) if fake_patch.main else {}
+        told = lambda n: said.get("step%d" % n, "<no result>")  # noqa: E731
+        held = lambda i: on_disk.get(i, (UNSEEN, UNSEEN))  # noqa: E731
+        check("patch task ran", code == 0 and len(fake_patch.main) == 5,
+              "exit %s, %d model turns: %s" % (code, len(fake_patch.main), tail(err or out)))
+        check("patch creating a 260-line index refused whole by the guard",
+              DENIAL in told(0) and held(1) == (None, None), tail(told(0), 160))
+        check("patch adding a note and a 3-line index landed",
+              DENIAL not in told(1) and held(2) == (SMALL.encode("utf-8"), b"a\n"), tail(told(1), 160))
+        check("patch growing the index past the cap refused by the guard",
+              DENIAL in told(2) and held(3)[0] == SMALL.encode("utf-8"), tail(told(2), 160))
+        check("patch adding one line to the index landed",
+              DENIAL not in told(3) and held(4)[0] == grown.encode("utf-8"), tail(told(3), 160))
 
     # The reminder to save before dsh compacts (index.js compactionReminder), read through
     # dsh's own token meter, projections and compaction engine: one conversation whose model

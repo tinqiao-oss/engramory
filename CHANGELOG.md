@@ -6,6 +6,27 @@ All notable changes to Engramory. Versions from 0.1.3 onward are git tags (0.1.0
 says what it promises; before that the plugin had its own (0.1.0–0.3.0). Off Claude
 Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
+## 2.2.0 — 2026-12-16
+
+The dsh plugin now fits dsh 0.3: the index cap holds for `apply_patch`, which dsh turned on
+by default, and for `~/…` paths, and the memory page opens notes again.
+
+- **dsh: the index cap now judges `apply_patch`.** From dsh 0.2.3-alpha.2 this tool is on
+  by default wherever `edit` is, and the cap did not look at it: on dsh 0.3.0-rc.3 a
+  260-line index that `write` was refused went to disk through a patch. A patch that would
+  put the index past a cap is now refused before any of its files is touched; one that
+  shrinks it passes, as with the other tools. Only an index the AI had grown this way is
+  affected: what is past the cap was never sent to the model, and the memory page says so.
+- **dsh: an index named by a path from the home folder (`~/…`) is judged on its real size.**
+  dsh reads a leading `~` as the user's home from 0.2.2; the cap took it for a folder of
+  that name and found no file there, so an `edit` could take the index past the cap, and a
+  `write` that compacted one over it was refused. `indexPath` can be set that way too.
+- **dsh: clicking a note on the memory page opens it again on dsh 0.3.** dsh
+  0.2.3-alpha.3 moved its file opener to another service, and the page said *This dsh
+  cannot open files on its own computer*. Both places are asked now.
+- Run end to end on dsh 0.2.1-rc.5, 0.2.2-rc.5 and 0.3.0-rc.1 to rc.3. dsh 0.3 itself needs
+  Node.js 24.22.3 or a later 24, or 26.13.1 and up.
+
 ## 2.1.2 — 2026-12-08
 
 On Windows, the dsh plugin now moves the store to a folder right under a drive root.

@@ -12,7 +12,8 @@ python tests/dsh_e2e/run.py --plugin dsh-engramory@<version> <dsh-version>   # p
 python tests/dsh_e2e/run.py --record <dsh-version>                          # update results.json
 ```
 
-Needs `node`, `npm` and `pnpm` on PATH and the npm registry; each release needs a fresh
+Needs `node` (one the dsh under test accepts: 0.3 wants 24.22.3 or a later 24, or 26.13.1 and
+up), `npm` and `pnpm` on PATH and the npm registry; each release needs a fresh
 dsh install, so it is not in CI. dsh runs under a temp npm prefix and `$DSH_HOME`; your
 own dsh home is fingerprinted before and after (top-level entries and profile manifests,
 best effort) to catch a dsh that ignores `$DSH_HOME`
@@ -35,6 +36,11 @@ task against [`fake_llm.py`](fake_llm.py), scripted as:
 | 5 | `edit` it with an LF `old_string` up to 253 lines | the guard's refusal | the same CRLF bytes |
 | 6 | `working_directory` cd into the store (if offered) | the store's directory | the same 3 lines |
 | 7 | `edit` a bare `MEMORY.md` up to 253 lines (if offered) | the guard's refusal | the same 3 lines |
+
+Where dsh offers `apply_patch` (by default from 0.2.3-alpha.2), a second task, for plugin
+2.2.0 and later, has the model patch a third index: a 260-line one and one grown past the
+cap are refused with nothing of the patch on disk, a note added beside a 3-line index and
+one line added to it land.
 
 Step 5 works because dsh's edit matches LF-normalised text and writes CRLF back; a guard
 matching raw bytes would miss it. Steps 6–7 (only when dsh offers `working_directory`)
@@ -74,8 +80,9 @@ endings normalised), every check's outcome, the wire format and the tool list.
 plugin version **and** runtime digest, a contradicting failure, or a map with no
 compatible release. Declare only what passed.
 
-From 2.0.0 the map declares few releases, each run on every plugin change: the last of
-each dsh minor line still supported (0.2.1-rc.5) and the newest three, which are what
+From 2.0.0 the map declares few releases, each run on every plugin change: the last
+release candidate of each dsh line still supported (0.2.1-rc.5, 0.2.2-rc.5; 0.2.3 had only
+alphas) and the newest three, which are what
 DSH-Store reviews (below) and installs on. A release left out is not refused, only
 not verified. After a release, run the published package (`--plugin
 dsh-engramory@<version> --record`) on the same releases: what it adds to the repo runs

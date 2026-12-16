@@ -107,6 +107,20 @@ function miniReact() {
   }
 }
 
+const realSetTimeout = globalThis.setTimeout
+/**
+ * Settle the page round by round, a timer's worth apart, until `done` (or for all `rounds`).
+ * A save is read back on timers, and one of 0 is still a millisecond or so: settle() alone,
+ * rounds of setImmediate, can end before it fires.
+ */
+async function settleTimers(page, done = () => false, rounds = 20) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise((resolve) => realSetTimeout(resolve, 2))
+    await page.settle()
+    if (done()) return
+  }
+}
+
 const textOf = (node) => (node === null ? '' : typeof node === 'string' ? node
   : Array.isArray(node) ? node.map(textOf).join('') : textOf(node.children))
 const findAll = (node, pred, out = []) => {
@@ -243,10 +257,10 @@ test('client: switches companion mode on and saves exactly the settings the host
     assert.equal(switchFor(page.tree, 'companion').props['aria-checked'], true)
     button(page.tree, 'save').props.onClick()
     // the page polls until the reloaded plugin answers with the saved settings
-    for (let i = 0; i < 20 && !/\bsaved\b/.test(textOf(page.tree)); i++) await page.settle()
+    await settleTimers(page, () => !/saving/.test(textOf(page.tree)))
     const post = sent.find((s) => s.method === 'POST')
     assert.deepEqual(post.body, { revision: 'r1', companion: true, maxLines: 200, maxBytes: 25600 })
-    assert.match(textOf(page.tree), /saved/)
+    assert.match(textOf(page.tree), /savedsave/) // the notice, then the button: `savediscard` is the buttons alone
   } finally {
     globalThis.setTimeout = realTimeout
   }
@@ -271,10 +285,10 @@ test('client: a profile still set to social mode says the memory is closed, and 
     assert.match(textOf(page.tree), /closedSocial/)
     assert.equal(button(page.tree, 'save').props.disabled, false, 'saved as it is')
     button(page.tree, 'save').props.onClick()
-    for (let i = 0; i < 20 && !/\bsaved\b/.test(textOf(page.tree)); i++) await page.settle()
+    await settleTimers(page, () => !/saving/.test(textOf(page.tree)))
     assert.deepEqual(sent.find((s) => s.method === 'POST').body,
       { revision: 'r1', companion: true, maxLines: 200, maxBytes: 25600 })
-    assert.match(textOf(page.tree), /saved/)
+    assert.match(textOf(page.tree), /savedsave/) // the notice, then the button: `savediscard` is the buttons alone
     assert.doesNotMatch(textOf(page.tree), /closedSocial/)
     assert.ok(readsAfter >= 2, 'waited past a read that still said closed')
   } finally {
@@ -672,7 +686,7 @@ test('client: the switch atop the memory page saves as it is switched, saying no
     switchFor(view.tree, 'companion').props.onClick()
     switchFor(view.tree, 'companion').props.onClick() // a second click before the page re-renders
     for (let i = 0; i < 10; i++) {
-      await view.settle()
+      await settleTimers(view, undefined, 1)
       // no saving, no saved: the switch is all there is to it
       assert.deepEqual(textsOf(view.tree, 'eng-strip-note'), ['stripNote'])
       assert.equal(switchFor(view.tree, 'companion').props['aria-checked'], true)
@@ -710,7 +724,7 @@ test('client: atop the memory page, a profile still set to social mode is said c
     assert.equal(button(view.tree, 'reopen').props.disabled, true)
     assert.equal(switchFor(view.tree, 'companion').props.disabled, true)
     release()
-    for (let i = 0; i < 40 && button(view.tree, 'reopen') !== undefined; i++) await view.settle()
+    await settleTimers(view, () => button(view.tree, 'reopen') === undefined)
     assert.deepEqual(sent.filter((s) => s.method === 'POST').map((s) => s.body),
       [{ revision: 'r1', companion: true, maxLines: 200, maxBytes: 25600 }])
     assert.deepEqual(textsOf(view.tree, 'eng-strip-note'), ['stripNote'])
@@ -756,7 +770,7 @@ test('client: atop the memory page, a click while a save is under way is saved a
     await view.settle()
     assert.equal(shown()['aria-checked'], false)
     release()
-    for (let i = 0; i < 10; i++) await view.settle()
+    await settleTimers(view)
     const off = { companion: false, maxLines: 200, maxBytes: 25600 }
     const on = { ...off, companion: true }
     assert.deepEqual(sent.filter((s) => s.method === 'POST').map((s) => s.body),
@@ -767,7 +781,7 @@ test('client: atop the memory page, a click while a save is under way is saved a
 
     fail = true
     shown().onClick()
-    for (let i = 0; i < 10; i++) await view.settle()
+    await settleTimers(view)
     assert.equal(shown()['aria-checked'], false) // what the host has
     assert.deepEqual(note(), ['faileddisk full'])
   } finally {
@@ -1318,7 +1332,7 @@ const typeIn = async (view, text) => {
   await view.settle()
 }
 const settleUntil = async (view, pattern) => {
-  for (let i = 0; i < 30 && !pattern.test(textOf(view.tree)); i++) await view.settle()
+  if (!pattern.test(textOf(view.tree))) await settleTimers(view, () => pattern.test(textOf(view.tree)), 30)
 }
 
 test('client: the global store\'s Move opens the move, which moves it to the folder typed and lists it again', async () => {

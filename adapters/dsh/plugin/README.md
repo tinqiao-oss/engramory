@@ -18,7 +18,7 @@
 
 ## 安装
 
-需要 Node.js 22.12+（dsh 本身的要求），PATH 里要有 `pnpm`（dsh 的插件命令要用）。dsh 桌面版也可以在插件页搜 `dsh-engramory` 安装。
+需要 dsh 本身要求的 Node.js（dsh 0.3 要 24.22.3 以上的 24 版，或 26.13.1 以上），PATH 里要有 `pnpm`（dsh 的插件命令要用）。dsh 桌面版也可以在插件页搜 `dsh-engramory` 安装。
 
 ```sh
 dsh plugin --profile <名字> add dsh-engramory
@@ -26,7 +26,7 @@ dsh plugin --profile <名字> add dsh-engramory
 
 卸载把 `add` 换成 `remove`。
 
-**升级要写上版本号**，比如 `dsh plugin --profile <名字> add dsh-engramory@2.1.2`：只写名字时，pnpm 11（桌面版自带的也是）默认只装发布满 24 小时的版本。桌面版从 dsh 0.2.2 起可以在插件页点「Engramory 记忆」的「更新」；更早的版本没有这个按钮，先卸载，再搜 `dsh-engramory@<版本>` 安装。装完按提示重启 dsh（桌面版从托盘退出再打开）。记忆库和设置都会保留。
+**升级要写上版本号**，比如 `dsh plugin --profile <名字> add dsh-engramory@2.2.0`：只写名字时，pnpm 11（桌面版自带的也是）默认只装发布满 24 小时的版本。桌面版从 dsh 0.2.2 起可以在插件页点「Engramory 记忆」的「更新」；更早的版本没有这个按钮，先卸载，再搜 `dsh-engramory@<版本>` 安装。装完按提示重启 dsh（桌面版从托盘退出再打开）。记忆库和设置都会保留。
 
 兼容的 dsh 版本见 [`package.json`](https://github.com/tinqiao-oss/engramory/blob/master/adapters/dsh/plugin/package.json) 里的 `dsh.compatibility.dshReleases`，没列出的版本未经验证。`engines.dsh` 只写了下限（`>=0.2.1-alpha.5`；2.0 起不再支持 dsh 0.1），所以 dsh 出了新版也不会拒装，只是还没验证过。
 
@@ -93,7 +93,7 @@ dsh plugin --profile <名字> add dsh-engramory
 | `indexName` | `MEMORY.md` | 哪个文件名算索引。卡上限时不分大小写；带上索引时，在区分大小写的系统（如 Linux）上要和文件名完全一致。 |
 | `maxLines` | `200` | 索引行数上限。 |
 | `maxBytes` | `25600` | 索引字节上限（25 KB）。 |
-| `indexPath` | 不设 | 只认这一个索引：绝对路径，或相对会话目录。不设时，任何项目里叫 `MEMORY.md` 的文件都按索引卡上限；记忆库不在默认位置时也要设它，否则不会自动带上。 |
+| `indexPath` | 不设 | 只认这一个索引：绝对路径（可以用 `~/` 开头），或相对会话目录。不设时，任何项目里叫 `MEMORY.md` 的文件都按索引卡上限；记忆库不在默认位置时也要设它，否则不会自动带上。 |
 | `registerSkill` | `true` | `false`：不注册内置的记忆规则；上限和自动带上索引照旧。 |
 | `injectIndex` | `true` | `false`：不再自动带上索引，改由 AI 自己读。 |
 | `compactionReminder` | `true` | `false`：快压缩时不再提醒 AI 存记忆。插件照 dsh 的压缩设置算出它会在哪压缩（dsh 0.2 加 DeepSeek 默认约在窗口的 69%，不是 80%），到那一点的 85% 时提醒。尽力而为：一步就涨过这段余量的对话等不到提醒；没装压缩或关了自动压缩时不提醒。 |
@@ -109,6 +109,7 @@ dsh plugin --profile <名字> add dsh-engramory
 | 写入让索引变大，并超过上限 | **拒绝**，报出数字，提示压缩什么 |
 | 索引已超限，写入让它变小或不变 | 放行（压缩可以一步步来：210 → 205 → 198） |
 | 算得出结果的局部编辑：`edit`（`old_string`/`new_string`）、`str_replace_editor` 的替换（`old_str`/`new_str`）和 `insert` | 先算出改完的结果，再按上面三条判；每个工具都只按它自己会用的参数和匹配方式算 |
+| 多文件补丁 `apply_patch`（dsh 0.3 起默认带） | 按补丁给索引加了多少行、删了多少行算出改完的大小，再按前三条判；索引会超上限就拒绝整个补丁，里面别的文件也不动 |
 | 算不出结果的局部编辑（参数不全或认不出） | 索引已超限时拒绝，否则放行 |
 | 索引不存在、读不到，或不是普通文件 | 整文件写入当它是空的来判；局部编辑放行 |
 | 索引大到超过读取上限（`min(16 MiB, max(1 MiB, 4 × maxBytes))`） | 不整份读：整文件写入只按字节比大小；局部编辑放行 |
@@ -118,7 +119,7 @@ dsh plugin --profile <名字> add dsh-engramory
 
 ## 已知限制
 
-- **只拦 dsh 的文件工具**：`write`、`edit`，以及有的版本和预设带的 `str_replace_editor`；别的插件提供的同名工具也照样判。dsh 0.2.2-alpha.3 起可选的 `apply_patch`（默认关）不算在内：它的路径写在补丁正文里，上限不看它（更换存储地址时照样拦它改记忆库）。shell、MCP 文件工具和外部编辑器写入都绕过上限；改完索引跑 `engramory_check.py`，定期跑 `engramory_doctor.py`。
+- **只拦 dsh 的文件工具**：`write`、`edit`、`apply_patch`，以及有的版本和预设带的 `str_replace_editor`；别的插件提供的同名工具也照样判。shell、MCP 文件工具和外部编辑器写入都绕过上限；改完索引跑 `engramory_check.py`，定期跑 `engramory_doctor.py`。
 - **全局库要用记忆页「更换存储地址」搬过去才找得到。** 自己挪到别处的不会自动找到（挪回来再用记忆页搬，或者设 `indexPath`）；项目库是指向项目外的链接时要设 `indexPath`；项目根只按 `.git` 认；会话中途新建的项目库最多十秒后才出现。
 - **记忆页打开文件前按路径检查。** dsh 的打开功能拿到路径后还会再解析一次，如果恰好在这一刻有程序改动记忆库里的文件，桌面最终打开的可能是别的东西（dsh 自己打开工作区文件也是这样）。
 - **实验性功能**：大肥鱼模式、设置页、记忆页和更换存储地址在小版本里也可能改。

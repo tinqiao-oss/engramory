@@ -72,6 +72,12 @@ const WHOLE_FILE_WRITES = new Set(['write'])
 const PARTIAL_WRITES = new Set(['edit', 'str_replace', 'insert'])
 
 /**
+ * dsh's multi-file patch tool, on by default from dsh 0.2.3-alpha.2: its one argument
+ * (`input`) holds the paths and the lines, so it is read by judgePatch(), not by path.
+ */
+const PATCH_TOOL = 'apply_patch'
+
+/**
  * Where `tools/engramory_init.py dsh` puts a store: `<root>/.engramory-memory/`, the
  * root being `$DSH_HOME` for a global install and the project for a project install.
  * The global store can be moved elsewhere (homeState); this stays its default place.
@@ -111,7 +117,7 @@ export function apply(ctx, config = {}) {
   // found once at start went stale when a folder on its path became a link or a drive
   // was mapped later, and a relative pin names a file in each session's directory.
   const indexPath = typeof config.indexPath === 'string' && config.indexPath.trim()
-    ? config.indexPath.trim()
+    ? fromHome(config.indexPath.trim())
     : undefined
   // dsh's profile editor, where dsh keeps the language the user chose, may come up after
   // this plugin: the language is settled again then (below), so the text is read per use.
@@ -208,9 +214,9 @@ export function apply(ctx, config = {}) {
   })
   // dsh's last hooks before a file tool's write, edit or delete lands, on the target dsh
   // resolved: a move is judged again there (refuseMovingTarget). A file tool may wait for the
-  // user's approval inside its call, after the guard has passed it; and `apply_patch` (dsh
-  // 0.2.2-alpha.3 on, off by default) names its paths only inside the patch text, which the
-  // guard does not read, but runs one of these hooks per operation, its delete too. Refusing
+  // user's approval inside its call, after the guard has passed it; and `apply_patch` names
+  // its paths only inside the patch text, which the guard reads for the cap alone
+  // (judgePatch), but runs one of these hooks per operation, its delete too. Refusing
   // is throwing, which dsh reports to the model as the tool's error. Ahead of the others:
   // dsh's own read-before-write policy (dsh-fs-observation-policy) answers these hooks
   // without passing them on.
@@ -448,12 +454,12 @@ export function apply(ctx, config = {}) {
   }
 
   // The memory page (client.js, the sidebar's Memory entry) finds the projects' stores
-  // through dsh's workspace registry and opens a file through its session controller. Both
-  // are optional and may come up late, like the services above: without the registry the
-  // page lists the global store only, without the controller it opens nothing.
+  // through dsh's workspace registry and opens a file through its desktop file service
+  // (openerOf). Both are optional and may come up late, like the services above: without the
+  // registry the page lists the global store only, without the opener it opens nothing.
   const desk = {}
   // and the memory page's folder chooser: dsh's own (directoryPicker), when it opens on this desktop
-  for (const service of ['workspaceRegistry', 'sessionController', 'directoryPicker']) {
+  for (const service of ['workspaceRegistry', 'desktopFiles', 'sessionController', 'directoryPicker']) {
     ctx.inject([service], (inner) => {
       inner.effect(() => {
         const current = inner[service]
@@ -735,7 +741,7 @@ function memoryRoute(settings, desk) {
   const read = async () => {
     const found = await deadline(list(), LIST_MS)
     if (found === TIMED_OUT) return json(503, { error: 'timeout' })
-    return json(200, { ...found, canOpen: canOpen(desk.sessionController) })
+    return json(200, { ...found, canOpen: openerOf(desk) !== undefined })
   }
   const open = async (request) => {
     let body
@@ -750,8 +756,8 @@ function memoryRoute(settings, desk) {
           : body.archive !== undefined && typeof body.archive !== 'boolean' ? 'archive'
             : undefined
     if (field !== undefined) return json(400, { ok: false, error: 'invalid', field })
-    const opener = desk.sessionController
-    if (!canOpen(opener)) return json(409, { ok: false, error: 'unavailable' })
+    const openPath = openerOf(desk)
+    if (openPath === undefined) return json(409, { ok: false, error: 'unavailable' })
     if (looking) return json(409, { ok: false, error: 'busy' })
     looking = true
     const lookup = targetOf(settings, desk.workspaceRegistry, body).finally(() => { looking = false })
@@ -761,7 +767,7 @@ function memoryRoute(settings, desk) {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), OPEN_MS)
     try {
-      await opener.openWorkspacePath(target, abort.signal)
+      await openPath(target, abort.signal)
       // shown in the file manager rather than opened (targetOf): the page says which
       return json(200, target.action === 'reveal' ? { ok: true, revealed: true } : { ok: true })
     } catch (error) {
@@ -785,13 +791,21 @@ function deadline(promise, ms) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
-/** Whether dsh can hand a path to this desktop: not on a headless host, nor over SSH. */
-function canOpen(opener) {
+/**
+ * How dsh hands a path to this desktop, or undefined where it cannot: on a headless host, or
+ * over SSH. `desktopFiles` from dsh 0.2.3-alpha.3 on; before that the session controller had
+ * the same two calls under other names.
+ */
+function openerOf({ desktopFiles: files, sessionController: controller }) {
   try {
-    return typeof opener?.openWorkspacePath === 'function' && opener.canOpenWorkspacePath?.() === true
-  } catch {
-    return false
-  }
+    if (typeof files?.open === 'function' && files.canOpen?.() === true) {
+      return (request, signal) => files.open(request, signal)
+    }
+    if (typeof controller?.openWorkspacePath === 'function' && controller.canOpenWorkspacePath?.() === true) {
+      return (request, signal) => controller.openWorkspacePath(request, signal)
+    }
+  } catch { /* a service that cannot say opens nothing */ }
+  return undefined
 }
 
 /**
@@ -2785,6 +2799,9 @@ function refuseOversizedIndex(exec, settings, sessionCwd) {
   const args = exec?.arguments
   if (!args || typeof args !== 'object') return undefined
   const tool = typeof exec.name === 'string' ? exec.name : ''
+  if (tool === PATCH_TOOL) {
+    return typeof args.input === 'string' ? judgePatch(exec, args.input, settings, sessionCwd) : undefined
+  }
 
   // Nothing below can refuse a read, a view, or an unknown tool, so leave before
   // anything touches the filesystem: a guard runs on EVERY tool call, and this keeps
@@ -2821,20 +2838,7 @@ function judgeWrite(exec, args, tool, filePath, settings, sessionCwd) {
   } catch {
     return undefined // a relative path and no cwd left to resolve it (deleted under us)
   }
-  // Is this the index? Decided on the file the write lands on, not the name it was
-  // called by: dsh follows a symlink, so `idx.md -> MEMORY.md` writes the index (#20).
-  // Pinned, that is identity — which is also where an unrelated same-named file in
-  // another project drops out. Unpinned, the name of the path or of what it resolves
-  // to, compared case-INsensitively: on the case-insensitive filesystems most stores
-  // live on (Windows/macOS), `memory.md` IS the guarded index. (Same trade-off as the
-  // Python guard: on a case-sensitive FS this can gate an unrelated lowercase twin —
-  // rename it, or pin `indexPath`.)
-  const named = (p) => basename(p).toLowerCase() === settings.matchName
-  const pinned = pinnedKey(exec, settings, sessionCwd)
-  const isIndex = pinned !== undefined
-    ? pathKey(target) === pinned
-    : named(filePath) || named(pathKey(target))
-  if (!isIndex) return undefined
+  if (!isIndex(filePath, pathKey(target), pinnedKey(exec, settings, sessionCwd), settings)) return undefined
 
   if (WHOLE_FILE_WRITES.has(tool)) {
     if (typeof args.content !== 'string') return undefined
@@ -2889,6 +2893,130 @@ function judgeWrite(exec, args, tool, filePath, settings, sessionCwd) {
 }
 
 /**
+ * Is this the index? Decided on the file the write lands on (`key`, its pathKey), not the
+ * name it was called by: dsh follows a symlink, so `idx.md -> MEMORY.md` writes the index
+ * (#20). Pinned, that is identity — which is also where an unrelated same-named file in
+ * another project drops out. Unpinned, the name of the path or of what it resolves to,
+ * compared case-INsensitively: on the case-insensitive filesystems most stores live on
+ * (Windows/macOS), `memory.md` IS the guarded index. (Same trade-off as the Python guard:
+ * on a case-sensitive FS this can gate an unrelated lowercase twin — rename it, or pin
+ * `indexPath`.)
+ */
+function isIndex(filePath, key, pinned, settings) {
+  if (pinned !== undefined) return key === pinned
+  const named = (p) => basename(p).toLowerCase() === settings.matchName
+  return named(filePath) || named(key)
+}
+
+/**
+ * refuseOversizedIndex() for an `apply_patch` call: every index the patch writes, judged on
+ * its size once the whole patch is in. dsh checks a patch whole before it changes anything,
+ * and the guard runs before that, so a refusal leaves every file it names as it was.
+ *
+ * Sizes, not text: a hunk adds its `+` lines and takes out its `-` lines, whichever place
+ * dsh finds for it, so the result is measured without repeating dsh's search — which, done
+ * even slightly differently, would predict "no match, no change" and let the write through.
+ * dsh matches a line loosely (white space, typographic punctuation), writes a context line
+ * back as the patch spells it, and drops a blank line at the file's end, so the size can be
+ * off by what the patch's copy of a line differs from the file's, or by that blank line. A patch dsh turns down (a hunk with no
+ * match, a missing file) changes nothing there, whatever is said here.
+ */
+function judgePatch(exec, input, settings, sessionCwd) {
+  const cwd = sessionCwd(exec)
+  const pinned = pinnedKey(exec, settings, sessionCwd)
+  const files = new Map() // one entry per file, whatever the patch calls it
+  const fileAt = (path) => {
+    const target = hostPath(cwd, path)
+    const key = pathKey(target)
+    if (!files.has(key)) files.set(key, { target })
+    const file = files.get(key)
+    if (isIndex(path, key, pinned, settings)) file.index ??= path
+    return file
+  }
+  const plan = patchOperations(input).map((op) => {
+    const from = fileAt(op.path)
+    if (op.to === undefined) return { ...op, from, into: from }
+    from.moves = true
+    return { ...op, from, into: fileAt(op.to) }
+  })
+  if (!plan.some((op) => op.kind !== 'delete' && op.into.index !== undefined)) return undefined
+
+  const onDisk = (file) => (file.disk ??= { buf: readIndex(file.target, settings.readLimit) }).buf
+  // `size`: undefined until the patch touches the file, null once it is gone or not known
+  for (const { kind, from, into, lines, bytes } of plan) {
+    if (kind === 'delete') {
+      from.size = null
+    } else if (kind === 'add') {
+      into.size = { lines, bytes, crlf: false }
+    } else if (from.index !== undefined || from.moves) { // any other file's size decides nothing
+      const before = from.size === undefined ? sizeOf(onDisk(from)) : from.size
+      if (into !== from) from.size = null
+      into.size = before && { lines: before.lines + lines, bytes: before.bytes + bytes, crlf: before.crlf }
+    }
+  }
+  for (const file of files.values()) {
+    if (file.index === undefined || !file.size) continue
+    const { lines, bytes, crlf } = file.size
+    const reason = sizeVerdict(lines, bytes + (crlf ? lines : 0), onDisk(file), file.index, settings)
+    if (reason !== undefined) return `${reason} Nothing in this patch was applied.`
+  }
+  return undefined
+}
+
+/**
+ * A file's size as dsh patches it: no BOM, LF-normalised, its last line ended — and whether
+ * dsh writes it back in CRLF. null for a file not read whole: as for an edit, its result
+ * cannot be told, and refusing it blind would refuse a compaction too.
+ */
+function sizeOf(buf) {
+  if (!Buffer.isBuffer(buf)) return null
+  const raw = buf.toString('utf8')
+  const decoded = raw.startsWith('\ufeff') ? raw.slice(1) : raw
+  const text = lf(decoded)
+  const open = text !== '' && !text.endsWith('\n')
+  return { lines: countLines(text), bytes: Buffer.byteLength(text) + (open ? 1 : 0), crlf: crlfDominates(decoded) }
+}
+
+/**
+ * The operations in an `apply_patch` text, as dsh parses it (parsePatch in
+ * @deepseek-ai/dsh-fs-patch), each with the lines and bytes it adds, less those it takes
+ * out. Only what dsh accepts has to be read right: it refuses a malformed patch whole. In an
+ * update a line that begins with a space is context, even one that spells a header.
+ */
+function patchOperations(input) {
+  const operations = []
+  let op
+  for (const line of input.split(/\r{0,2}\n/)) { // dsh takes one `\r` in splitting, one more after
+    const text = trimmed(line, op?.kind !== 'update')
+    if (text === '*** End Patch') break // past it, only a heredoc's end
+    const header = /^\*\*\* (Add|Delete|Update) File: ([^]*)$/.exec(text)
+    if (header !== null) {
+      op = { kind: header[1].toLowerCase(), path: header[2], to: undefined, lines: 0, bytes: 0 }
+      operations.push(op)
+    } else if (op?.kind === 'update' && text.startsWith(PATCH_MOVE)) {
+      op.to = text.slice(PATCH_MOVE.length)
+    } else if (op !== undefined && (line[0] === '+' || line[0] === '-')) {
+      const sign = line[0] === '+' ? 1 : -1
+      op.lines += sign
+      op.bytes += sign * Buffer.byteLength(line) // its mark stands for the line's `\n`
+    }
+  }
+  return operations
+}
+
+const PATCH_MOVE = '*** Move to: '
+
+/** Trimmed as dsh's parser trims: trim() also takes U+FEFF, and not U+0085. */
+function trimmed(text, both) {
+  const space = /\p{White_Space}/u
+  let start = 0
+  let end = text.length
+  while (end > 0 && space.test(text[end - 1])) end--
+  while (both && start < end && space.test(text[start])) start++
+  return text.slice(start, end)
+}
+
+/**
  * The pinned index's identity for this call, or undefined when nothing is pinned: found
  * now, from the file system as it is now, as the target's is; a relative pin resolved
  * against the calling session's directory as recall resolves it (hostPath) — the
@@ -2917,8 +3045,11 @@ function qualified(p) {
  * no write can exceed: only its byte growth can be refused, and every shrink passes.
  */
 function verdict(text, currentBuf, filePath, settings) {
-  const lines = countLines(text)
-  const bytes = Buffer.byteLength(text, 'utf8')
+  return sizeVerdict(countLines(text), Buffer.byteLength(text, 'utf8'), currentBuf, filePath, settings)
+}
+
+/** verdict() for a result known by its size alone. */
+function sizeVerdict(lines, bytes, currentBuf, filePath, settings) {
   // Current byte size comes from the RAW buffer, mirroring how the Python guard
   // sizes the on-disk file: decoding first inflated a non-UTF-8 index ~3x (every
   // bad byte becomes a 3-byte U+FFFD), which made a genuinely growing write look
@@ -3236,7 +3367,17 @@ function positive(value, fallback) {
 }
 
 /**
- * The path the host's own file tools would touch for `p`, mirroring dsh's local
+ * A leading `~` as dsh's file tools read it (dsh-fs-local, from 0.2.2; before that, a folder
+ * of that name): the user's home. Unread, `~/.dsh/…/MEMORY.md` was measured as a file that is
+ * not there: an edit of it went through at any size, and a compaction of it was refused.
+ */
+function fromHome(p) {
+  const named = p === '~' || p.startsWith('~/') || (process.platform === 'win32' && p.startsWith('~\\'))
+  return named ? `${homedir()}${p.slice(1)}` : p
+}
+
+/**
+ * The path the host's own file tools would touch for `path`, mirroring dsh's local
  * backend (`localDisplayPath` in @deepseek-ai/dsh-fs-local): resolve against `cwd`,
  * except that on POSIX a spelling with a `..` segment is kept as written, so a `..`
  * after a symlinked segment stays physical — collapsing it could measure a different
@@ -3244,7 +3385,8 @@ function positive(value, fallback) {
  * undefined), the process's is used, and only when `p` needs one: process.cwd()
  * throws once that directory is deleted, and an absolute path must not care.
  */
-function hostPath(cwd, p) {
+function hostPath(cwd, path) {
+  const p = fromHome(path)
   const resolved = () => (cwd === undefined ? resolve(p) : resolve(cwd, p))
   if (process.platform === 'win32') return resolved()
   const raw = isAbsolute(p) ? p : `${cwd ?? process.cwd()}${sep}${p}`
