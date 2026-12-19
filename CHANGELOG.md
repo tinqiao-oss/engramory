@@ -6,6 +6,17 @@ All notable changes to Engramory. Versions from 0.1.3 onward are git tags (0.1.0
 says what it promises; before that the plugin had its own (0.1.0–0.3.0). Off Claude
 Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
+## 2.2.1 — 2026-12-19
+
+The dsh plugin is now declared for dsh 0.3.0-rc.4, npm's `latest` since 2026-12-17. The
+plugin itself works as 2.2.0 does.
+
+- **dsh: 0.3.0-rc.4 is on the list of releases the plugin was run on.** DSH-Store installs
+  a plugin only on the exact dsh releases it declares, and 2.2.0 stopped at rc.3. 2.2.0
+  runs on rc.4 as it is, so nobody who has it needs this update.
+- Run end to end on dsh 0.2.1-rc.5, 0.2.2-rc.5 and 0.3.0-rc.2 to rc.4. 0.3.0-rc.1 is no
+  longer declared: the list keeps the newest three and the last one of each older line.
+
 ## 2.2.0 — 2026-12-16
 
 The dsh plugin now fits dsh 0.3: the index cap holds for `apply_patch`, which dsh turned on
