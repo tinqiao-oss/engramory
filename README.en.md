@@ -36,6 +36,7 @@ refuses those writes; other tools rely on the rules plus a checker.
 ├── MEMORY.md                 the index: one line per note
 ├── run-tests-first.md        one file = one fact
 ├── db-migration-rules.md
+├── inbox/                    optional, one .txt file per pending suggestion
 └── archive/                  stale notes are archived here
 ```
 
@@ -113,7 +114,7 @@ after each index write, and `tools/engramory_doctor.py` now and then.
 
 ### Let another agent read the same store
 
-One agent writes a store; others only read it
+One agent maintains the notes and index. Others only read by default
 ([one writer, many readers](adapters/reader/README.md)). Say the dsh plugin writes its
 global store, and Claude Code and Codex read it:
 
@@ -134,10 +135,23 @@ The other way round, dsh reading Claude Code's store, is `dsh-reader` with
 
 A reader creates no store; `--memory-root` must already hold a `MEMORY.md`. A reader
 keeps its own memory: Claude Code reading the dsh store still files what you tell it to
-remember in its own store, which dsh does not see. For both to know, let each write its
-own store and read the other's. "Read-only" is a rule the agent follows, not enforced,
+remember in its own store, which dsh does not see. Read-only access relies on instructions,
 and what it recalls goes to that host's model provider. See the
 [reader guide](adapters/reader/README.md).
+
+### Let another agent suggest a memory (optional)
+
+Suppose you tell Codex to use UTC for weekly reports. As a **Contributor**, it
+can create a new `.txt` file under the store's `inbox/` with that preference
+and why it matters. Each suggestion gets its own file. Contributors cannot
+edit existing files or the index. A **Reader** stays read-only.
+
+**Put the reminder in the owner's always-loaded rules.** Once enabled, the
+owner checks at each task start, even if the index is unchanged, and verifies
+and deduplicates suggestions before saving them as memories. Keep the inbox
+and pending items out of `MEMORY.md`. Follow the [manual setup for both
+agents](adapters/reader/README.md#memory-inbox). Neither the installer nor
+the dsh plugin enables this automatically.
 
 ## Why it works this way
 
@@ -230,7 +244,7 @@ configuration does in any release, and the CHANGELOG says so.
   be influenced by an attacker ([SKILL.md](SKILL.md) §4).
 - **No project ID.** Projects sharing one store can collide on note names or bleed
   into each other.
-- **One writer per store**; see [one writer, many readers](adapters/reader/README.md).
+- **One owner maintains the notes and index** in each store. See [one writer, many readers](adapters/reader/README.md).
 - **Personal scale only.** The active set must fit the bounded index; for a large
   corpus use a retrieval system.
 

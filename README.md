@@ -25,6 +25,7 @@
 ├── MEMORY.md           索引：每条笔记一行
 ├── 改完先跑测试.md      一个文件 = 一条事实
 ├── 数据库迁移约定.md
+├── inbox/              可选的记忆收件箱，每条待审建议一个 .txt 文件
 └── archive/            过时的笔记归档在这里
 ```
 
@@ -84,7 +85,7 @@ python tools/engramory_init.py codex --project-root /path/to/project --install-s
 
 ### 让另一个 AI 只读同一个库
 
-一个库只有一个 AI 负责写，别的 AI 只读（[单写者、多读者](adapters/reader/README.md)）。比如 dsh 插件写它的全局库，Claude Code 和 Codex 来读：
+一个库只有一个 AI 负责整理正式笔记和索引，其他 AI 默认只读（[单写者、多读者](adapters/reader/README.md)）。比如 dsh 插件写它的全局库，Claude Code 和 Codex 来读：
 
 ```sh
 # Claude Code：写进用户级的 ~/.claude/CLAUDE.md，每个项目都读得到
@@ -99,7 +100,13 @@ dsh 插件给全局库换过位置的，`--memory-root` 写换过之后的位置
 
 反过来让 dsh 读 Claude Code 的库，换成 `dsh-reader`，`--memory-root` 指向 `~/.claude/projects/<project>/memory`。
 
-读者不建库，`--memory-root` 里必须已有 `MEMORY.md`。读者自己的记忆照旧：Claude Code 读着 dsh 的库，你跟它说「记住……」，它记进自己的库，dsh 看不到。想让两边都知道，就各写各的库、互相只读对方的。"只读"靠规则约束，不是强制的；回忆到的内容会发给那个宿主的模型服务商。详见[读取器指南](adapters/reader/README.md)。
+读者不建库，`--memory-root` 里必须已有 `MEMORY.md`。读者自己的记忆照旧。Claude Code 读着 dsh 的库，你跟它说「记住……」，它记进自己的库，dsh 看不到。只读靠规则约束，回忆到的内容会发给那个宿主的模型服务商。详见[读取器指南](adapters/reader/README.md)。
+
+### 让另一个 AI 提交记忆建议（可选）
+
+比如你在 Codex 里说「以后周报都用 UTC」。给 Codex 配好贡献者（Contributor）规则后，它可以在库内的 `inbox/` 新建一个 `.txt` 文件，说明你说了什么、为什么值得记。每条建议单独一个文件，贡献者不能改已有文件或索引。普通读者（Reader）仍然完全只读。
+
+**查收提醒放在主笔的常驻规则里。** 启用后，主笔每次开始任务时都要查看收件箱，即使索引没有变化。主笔核实、查重后才写入正式记忆。`MEMORY.md` 不列收件箱和待审建议。按[记忆收件箱指南](adapters/reader/README.md#memory-inbox)手动配置双方，安装器和 dsh 插件都不会自动启用它。
 
 ## 为什么这样做
 
@@ -153,7 +160,7 @@ python tools/engramory_init.py codex --uninstall
 - **整理靠模型自觉遵守规则**，不是强制的。
 - **没有来源、可信度、过期字段。** 回忆到的内容只供参考，可能被人为影响（[SKILL.md](SKILL.md) §4）。
 - **没有项目 ID。** 多个项目共用一个库时，笔记名可能撞、内容可能串。
-- **一个库只能有一个写入者**，见[单写者、多读者](adapters/reader/README.md)。
+- **一个库只能有一个主笔维护正式笔记和索引**，见[单写者、多读者](adapters/reader/README.md)。
 - **只适合个人规模。** 活跃记忆要装得进有界的索引；大量资料请用检索系统。
 
 ## 前人工作与致谢
