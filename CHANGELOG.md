@@ -6,6 +6,25 @@ All notable changes to Engramory. Versions from 0.1.3 onward are git tags (0.1.0
 says what it promises; before that the plugin had its own (0.1.0–0.3.0). Off Claude
 Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
+## 2.2.2 — unreleased
+
+The dsh plugin now fits dsh 0.4, whose first alpha (0.4.0-alpha.1) came out on 2026-12-23.
+On dsh 0.3 and earlier it works as 2.2.1 does.
+
+- **dsh: on dsh 0.4 the index goes back in after a request too long for the model.** dsh
+  then compacts the conversation, which takes the index out, and sends the request again.
+  The plugin puts the index back in before that, through a hook 0.4 renamed, so the request
+  went without it. A reply cut short by a full window, which 0.4 also compacts for and asks
+  for again, gets it back too.
+- **dsh: on dsh 0.4 the memory page lists project stores again.** 0.4 keeps a workspace's
+  folder in another place, and the page showed the global store alone. The stores
+  themselves, and what the AI reads of them, were not affected.
+- **dsh: on dsh 0.4 a model with a small window is reminded to save before a compaction
+  too.** The plugin took it for one dsh would not compact, which was so while dsh kept the
+  end of the conversation whole; 0.4 no longer does by default.
+- Run end to end on dsh 0.2.1-rc.5, 0.2.2-rc.5, 0.3.0-rc.2 to rc.5 and 0.4.0-alpha.1. The
+  run now also has a request refused as too long, and looks for the index in the next one.
+
 ## 2.2.1 — 2026-12-19
 
 The dsh plugin is now declared for dsh 0.3.0-rc.4, npm's `latest` since 2026-12-17. The

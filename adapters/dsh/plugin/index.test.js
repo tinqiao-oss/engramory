@@ -107,7 +107,10 @@ function mount(config = {}, { withSkills = true, workingDirectory, systemPrompt,
   // listeners (a compaction's retry), none by default.
   const requestError = (agent, action) => waterfall('agent/request-error',
     [{ agent, turn: 1, step: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' }, signal }], () => action)
-  const host = { assemble, preStep, requestError }
+  // `agent/request-finish`, in its place from dsh 0.4: the same for any finished request.
+  const requestFinish = (agent, action, { reason = { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } },
+    aborted = signal } = {}) => waterfall('agent/request-finish', [{ agent, turn: 1, step: 1, reason, signal: aborted }], () => action)
+  const host = { assemble, preStep, requestError, requestFinish }
   if (systemPrompt !== null && typeof systemPrompt === 'object') Object.assign(systemPrompt, host)
   const makeCtx = (declared) => new Proxy({}, {
     get(_, prop) {
@@ -1439,6 +1442,60 @@ test('a request retried after a compaction for its length gets back the copy the
   assert.equal(tried, 1)
 })
 
+test('dsh 0.4: a retried request gets the copy back last, after the work the retry carries', async () => {
+  // dsh 0.4 replaced `agent/request-error` with `agent/request-finish`; a retry may carry
+  // `beforeResend`, run just before the request goes out again. Without a listener there the
+  // request after a compaction went without the index, and nothing said so (0.4.0-alpha.1)
+  const project = scratch('finish')
+  store(project, '- [a](a.md) - first\n')
+  const prompt = promptRegistry()
+  const { requestFinish } = mount({}, { workingDirectory: sessionDirs(), systemPrompt: prompt })
+  const home = scratch('home')
+  const session = { cwd: project, append: (type, data, options) => session.events.push({ type, data, seq: session.events.length, ...options }) }
+  const context = { agent: { session } }
+  const finished = (action, options) => withDshHome(home, () => requestFinish(context.agent, action, options))
+  const resend = (action) => withDshHome(home, () => action.beforeResend())
+  const compact = () => {
+    const seq = session.events.findLastIndex((e) => e.data?.source?.kind === 'engramory')
+    session.events.push({ type: 'user/message', seq: session.events.length, surfaceOp: { op: 'replace', startSeq: 0, endSeq: seq },
+      sourceEventSeqs: [seq], data: { role: 'user', id: 'cp', source: { kind: 'compact-checkpoint' }, content: [] } })
+  }
+  const kinds = () => session.events.map((e) => e.data.source.kind)
+  assert.match(await withDshHome(home, () => prompt.recall(context, { commit: true })), /- first$/)
+
+  assert.equal(await finished(undefined), undefined, 'a request that is not sent again is left alone')
+  await resend(await finished({ kind: 'retry' }))
+  assert.deepEqual(kinds(), ['engramory'], 'a retry that took nothing out adds nothing')
+
+  // too long: compacted while dsh decides, before the retry is returned
+  compact()
+  const retry = await finished({ kind: 'retry' })
+  assert.equal(retry.kind, 'retry')
+  assert.equal(session.events.length, 2, 'nothing until the request is about to be sent')
+  await resend(retry)
+  assert.deepEqual(kinds(), ['engramory', 'compact-checkpoint', 'engramory'])
+  assert.equal(session.events.at(-1).surfaceOp, 'append')
+  assert.match(session.events.at(-1).data.content[0].text, /- first$/)
+
+  // cut short by a full window: compacted in the work the retry carries
+  await resend(await finished({ kind: 'retry', beforeResend: async () => { await null; compact() } },
+    { reason: { kind: 'max-tokens', maxTokens: 1024 } }))
+  assert.deepEqual(kinds().slice(3), ['compact-checkpoint', 'engramory'])
+  assert.equal(await withDshHome(home, () => prompt.recall(context, { commit: true })), '', 'held again')
+
+  // that work failing is dsh's to report; a turn cancelled during it gets nothing
+  const before = session.events.length
+  await assert.rejects(resend(await finished({ kind: 'retry', beforeResend: async () => { throw new Error('no summary') } })), /no summary/)
+  assert.equal(session.events.length, before)
+  const cancel = new AbortController()
+  await resend(await finished({ kind: 'retry', beforeResend: async () => { compact(); cancel.abort() } }, { aborted: cancel.signal }))
+  assert.equal(session.events.length, before + 1, 'the compaction alone')
+
+  // a session it cannot append to keeps the retry going
+  session.append = () => { throw new Error('closed') }
+  await resend(await finished({ kind: 'retry' }))
+})
+
 test('a step dsh rejects, or one aborted, carries no index; what dsh queued comes first', async () => {
   const project = scratch('reject')
   store(project, '- [a](a.md) - first\n')
@@ -2562,6 +2619,11 @@ test('no reminder where the engine would refuse to compact: a kept tail no small
   // 0.1.5: 80000 to compact at, 90000 to keep
   const old = { compaction: { config: { thresholdRatio: 0.8, retainTokens: 90000 } } }
   assert.equal(reminderOf({ window: 100000 }, {}, old).said(85000), '')
+  // dsh 0.4 keeps no tail unless told to, so it does compact there: at 110000, on at 93500
+  const none = { headroomTokens: 640000, retainTail: false, retainRatio: 0.16 }
+  assert.notEqual(reminderOf({ window: 1000000 }, {}, { compaction: { config: none } }).said(100000), '')
+  const kept = { ...none, modelPolicies: [{ provider: 'deepseek', model: 'flash', retainTail: true }] }
+  assert.equal(reminderOf({ window: 1000000 }, {}, { compaction: { config: kept } }).said(100000), '')
 })
 
 test('no reminder of a compaction that will not come, or without a measure and a window; it can be turned off', () => {
@@ -2948,13 +3010,13 @@ const filesStub = (opened) => {
  * A mount with dsh's web server and, when given, its workspace registry and what opens files:
  * the session controller (`opener`), or `desktopFiles` (`files`).
  */
-function memoryMount(config = {}, { workspaces, opener, files } = {}) {
+function memoryMount(config = {}, { workspaces, environments, opener, files } = {}) {
   const m = mount(config)
   const routes = []
   const opened = []
   let lists = 0
   if (workspaces !== undefined) {
-    m.mountLate('workspaceRegistry', { list: () => { lists++; return workspaces } })
+    m.mountLate('workspaceRegistry', { list: () => { lists++; return workspaces }, environments })
   }
   if (opener !== undefined) m.mountLate('sessionController', opener === true ? openerStub(opened) : opener)
   if (files !== undefined) m.mountLate('desktopFiles', files === true ? filesStub(opened) : files)
@@ -3324,6 +3386,29 @@ test('memory GET: each workspace\'s project store, found as recall finds one, li
   assert.deepEqual(s.notes, [{ name: 'a.md', type: 'project', bytes: Buffer.byteLength(noteOf('project')) }])
   // no registry: the global store alone, as before
   assert.deepEqual((await withHomeAsync(home, () => memoryMount().call())).body.stores, [])
+})
+
+test('memory GET: from dsh 0.4 a workspace\'s directory is its environment\'s main one', async () => {
+  // dsh 0.4 took `path` off the workspace: the page listed no project store, and said nothing
+  const home = scratch('mem-nohome-env')
+  const repo = realpathSync.native(scratch('mem-env'))
+  mkdirSync(join(repo, '.git'))
+  store(repo, '- [a](a.md)\n')
+  const dirs = new Map([['e1', repo], ['e2', repo], ['e3', undefined]])
+  // as dsh's: an environment it does not hold throws
+  const environments = { mainDirectory: (id) => { if (!dirs.has(id)) throw new Error(`unknown environment ${id}`); return dirs.get(id) } }
+  const workspaces = [
+    { id: 'w0', defaultEnvironmentId: 'gone', title: 'gone' },
+    { id: 'w1', defaultEnvironmentId: 'e1', title: 'repo' },
+    { id: 'w2', defaultEnvironmentId: 'e2', title: 'twin' }, // 0.4 lets two start in one directory
+    { id: 'w3', defaultEnvironmentId: 'e3', title: 'nowhere' },
+    null,
+  ]
+  const { status, body } = await withHomeAsync(home, () => memoryMount({}, { workspaces, environments }).call())
+  assert.equal(status, 200)
+  assert.deepEqual(body.stores.map((s) => [s.id, s.titles, s.dir]), [['ws:w1', ['repo', 'twin'], join(repo, '.engramory-memory')]])
+  // a workspace with neither, on a registry with no environments
+  assert.deepEqual((await withHomeAsync(home, () => memoryMount({}, { workspaces }).call())).body.stores, [])
 })
 
 test('memory GET: a workspace whose path now leads elsewhere, or whose index is a link, lists nothing', async (t) => {

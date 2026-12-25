@@ -345,10 +345,14 @@ export function apply(ctx, config = {}) {
   // A compaction on a request dsh's model refused as too long (dsh-compaction-basic on
   // `agent/request-error`) retries the request within the step, with no pre-step: where it
   // took the last copy out, the copy goes back in as that compaction puts its own summary
-  // in, appended to the session, before the retry. One compaction is not followed: dsh
-  // 0.2.2's on a switch of model, as the request is prepared (`agent/request`, by a listener
-  // outside this one) — the request it compacted goes without the index, and the next step
-  // sends it again.
+  // in, appended to the session, before the retry. dsh 0.4 has `agent/request-finish`
+  // instead, after every request, whose retry may carry work to do just before the request
+  // is sent again (`beforeResend`) — for a reply cut short by a full window, the compaction
+  // itself — so there the copy goes back in as the last of that work.
+  //
+  // One compaction is not followed: dsh 0.2.2's on a switch of model, as the request is
+  // prepared (`agent/request`, by a listener outside this one) — the request it compacted
+  // goes without the index, and the next step sends it again.
   if (injectIndex) {
     const recallMessage = recallFor(settings, live, index, assembled)
     ctx.on('agent/pre-step', async (step, next) => {
@@ -364,16 +368,30 @@ export function apply(ctx, config = {}) {
       }
       return message === undefined ? decision : { ...decision, messages: [...decision.messages, message] }
     }, { prepend: true })
-    ctx.on('agent/request-error', async (failed, next) => {
-      const action = await next()
-      if (action?.kind !== 'retry' || failed?.signal?.aborted) return action
+    const putBack = (request) => {
+      if (request?.signal?.aborted) return
       try {
-        const message = recallMessage(failed.agent, { retry: true })
-        if (message !== undefined) failed.agent.session.append('user/message', message, { surfaceOp: 'append' })
+        const message = recallMessage(request.agent, { retry: true })
+        if (message !== undefined) request.agent.session.append('user/message', message, { surfaceOp: 'append' })
       } catch {
         // never fail a retry over recall
       }
+    }
+    ctx.on('agent/request-error', async (failed, next) => {
+      const action = await next()
+      if (action?.kind === 'retry') putBack(failed)
       return action
+    }, { prepend: true })
+    ctx.on('agent/request-finish', async (finished, next) => {
+      const action = await next()
+      if (action?.kind !== 'retry') return action
+      return {
+        ...action,
+        beforeResend: async () => {
+          await action.beforeResend?.() // its failure is dsh's to report: the turn ends there
+          putBack(finished)
+        },
+      }
     }, { prepend: true })
   }
 
@@ -830,13 +848,28 @@ function candidatesOf(settings, registry) {
   const list = [{ id: 'user', kind: 'user' }]
   for (const w of workspaces) {
     if (list.length > MAX_WORKSPACES) return { list, more: true }
-    if (typeof w?.id !== 'string' || typeof w.path !== 'string' || !isAbsolute(w.path)) continue
+    const path = workspacePath(registry, w)
+    if (typeof w?.id !== 'string' || typeof path !== 'string' || !isAbsolute(path)) continue
     list.push({
-      id: `ws:${w.id}`, kind: 'project', path: w.path,
-      title: typeof w.title === 'string' && w.title ? w.title : basename(w.path),
+      id: `ws:${w.id}`, kind: 'project', path,
+      title: typeof w.title === 'string' && w.title ? w.title : basename(path),
     })
   }
   return { list, more: false }
+}
+
+/**
+ * The directory a workspace's sessions start in, which recall looks for its store from:
+ * `path` up to dsh 0.3; from 0.4, where a workspace may hold several, the main directory of
+ * its environment. Undefined for one dsh cannot tell, which the page then does not list.
+ */
+function workspacePath(registry, workspace) {
+  if (workspace?.path !== undefined) return workspace.path
+  try {
+    return registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -1540,11 +1573,13 @@ function compactionReminder(settings, pressure) {
     at = Math.floor(at)
     if (!(at > 0)) return ''
     // the tail a compaction keeps whole (resolveRetention: a model's own first, either kind);
-    // one no smaller than the point to compact at is a budget the engine refuses to work with
+    // one no smaller than the point to compact at is a budget the engine refuses to work with.
+    // From dsh 0.4 it keeps none unless told to (`retainTail`, which older ones do not have).
+    const keepsTail = (own?.retainTail ?? config?.retainTail) !== false
     const retention = [own, config].find((p) => p?.retainTokens !== undefined || p?.retainRatio !== undefined)
     const retain = count(retention?.retainTokens) ? retention.retainTokens
       : Math.floor(budget * (Number.isFinite(retention?.retainRatio) ? retention.retainRatio : COMPACT_RETAIN))
-    if (retain >= at) return ''
+    if (keepsTail && retain >= at) return ''
     const on = tokens >= at * (reminded.get(session) === true ? REMIND_UNTIL : REMIND_AT)
     reminded.set(session, on)
     return on ? settings.text.compactionSoon : ''
