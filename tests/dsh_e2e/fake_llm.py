@@ -29,8 +29,9 @@ class FakeLLM:
 
     Each step is `{"text": "..."}` or `{"tool": "<name>", "args": {...}}`, or a
     function of the request body returning one — for a step that only makes sense on
-    a release offering some tool. Once the plan runs out every reply is
-    `{"text": "done"}`. Tool calls carry the id
+    a release offering some tool. `{"refuse": "<message>"}` answers with an HTTP 400
+    carrying that message, as the API refuses a request. Once the plan runs out every
+    reply is `{"text": "done"}`. Tool calls carry the id
     `step<N>` (N = the step's index), so results can be matched by id rather than by
     position. `main` collects the agent-loop request bodies in order, `paths` every
     POST path (which tells you the wire format), and `observe(i, body)` — if given —
@@ -129,10 +130,14 @@ def _handler(fake):
             fake.paths.append(path)
             if path.endswith("/count_tokens"):
                 return self._json({"input_tokens": 1})
-            if path.endswith("/messages"):
-                return self._messages(body, *fake._step_for(body))
-            if path.endswith("/chat/completions"):
-                return self._chat(body, *fake._step_for(body))
+            reply = (self._messages if path.endswith("/messages")
+                     else self._chat if path.endswith("/chat/completions") else None)
+            if reply is not None:
+                i, step = fake._step_for(body)
+                if "refuse" in step:
+                    return self._json({"type": "error", "error": {
+                        "type": "invalid_request_error", "message": step["refuse"]}}, 400)
+                return reply(body, i, step)
             return self._json({"error": {"message": "fake_llm: no such endpoint %s" % path}}, 404)
 
         def _messages(self, body, i, step):

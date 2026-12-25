@@ -72,10 +72,12 @@ RECALL_MARK = "- [e2e-recall-marker](e2e.md) - injected, never read"
 INDEX_HEADS = ("Project memory index (", "项目记忆索引（")  # index.js renderIndex(): change both together
 # The reminder to save before dsh compacts, in either language (index.js TEXT.compactionSoon),
 # and the shares of the window a conversation is made to report: well short of where the
-# plugin reminds (0.85 of the point dsh compacts at, itself at most 0.8 of the window), and
-# past it whatever output the model reserves.
+# plugin reminds, and past it but short of where dsh compacts — 0.58 and 0.69 of the window
+# with the output dsh's DeepSeek route reserves by default (0.85 of the point dsh compacts
+# at, for the first; dsh before 0.1.7 reserves none, and is reminded from 0.68). Past the
+# second, dsh 0.4 does compact, however short the conversation: it no longer keeps a tail.
 REMINDER_MARKS = ("close to its context limit", "快到上下文上限了")
-QUIET_SHARE, REMIND_SHARE = 0.3, 0.7
+QUIET_SHARE, REMIND_SHARE = 0.3, 0.64
 # The plugin release that brought the reminder (CHANGELOG 1.0.7): an older one, checked as
 # published, has none to look for.
 REMINDER_SINCE = (1, 0, 7)
@@ -416,7 +418,11 @@ def check_release(version, plugin, work, node, npm):
                  "exit %s, %d model turns: %s" % (code, len(fake.main), tail(err or out))):
         return checks, facts
 
-    first = json.dumps(fake.main[0], ensure_ascii=False)
+    # What reaches the model of a request: dsh 0.2 also sends its session log along, which
+    # holds the plugin's messages whether or not the conversation does.
+    heard = lambda body: json.dumps({k: v for k, v in body.items() if k != "dsh_session_log"},  # noqa: E731
+                                   ensure_ascii=False)
+    first = heard(fake.main[0])
     check("the task reached the model", TASK in first)
     check("skill advertised to the model", "engramory" in first and any(m in first for m in SKILL_MARKS))
     # Every release checked so far, 0.1.5 on, resolves runtime context and takes a message
@@ -485,7 +491,7 @@ def check_release(version, plugin, work, node, npm):
           read_bytes(index) == small and read_bytes(crlf_index) == small_crlf)
     # One copy of the seeded index in the conversation, though the cd (dsh 0.2) changed
     # dsh's runtime context, which dsh then sent whole again.
-    copies = lambda body: sum(json.dumps(body, ensure_ascii=False).count(h) for h in INDEX_HEADS)  # noqa: E731
+    copies = lambda body: sum(heard(body).count(h) for h in INDEX_HEADS)  # noqa: E731
     if (release_of(plugin["version"]) or ()) >= ONE_COPY_SINCE:
         check("the index is sent once, not again with a runtime-context change",
               copies(fake.main[-1]) == 1,
@@ -529,7 +535,7 @@ def check_release(version, plugin, work, node, npm):
     # The reminder to save before dsh compacts (index.js compactionReminder), read through
     # dsh's own token meter, projections and compaction engine: one conversation whose model
     # reports QUIET_SHARE, then REMIND_SHARE, of the window dsh recorded is reminded on the
-    # request after the second report only. (Too short to compact, it stays whole.)
+    # request after the second report only.
     # (a plugin from before the reminder has none to look for)
     if (release_of(plugin["version"]) or ()) >= REMINDER_SINCE:
         window = recorded_window(home)
@@ -540,7 +546,7 @@ def check_release(version, plugin, work, node, npm):
             with FakeLLM(plan) as fake:
                 code, out, err = run(dsh + ["--profile", PROFILE, "Read the memory index."], cwd=ws,
                                      env=dsh_env(home, fake.base_url), timeout=300)
-            bodies = [json.dumps(b, ensure_ascii=False) for b in fake.main]
+            bodies = [heard(b) for b in fake.main]
             reminded = [any(m in b for m in REMINDER_MARKS) for b in bodies]
             check("reminded to save as the conversation nears compaction, not before",
                   code == 0 and reminded[:3] == [False, False, True],
@@ -548,6 +554,29 @@ def check_release(version, plugin, work, node, npm):
             if (release_of(plugin["version"]) or ()) >= ONE_COPY_SINCE and len(fake.main) >= 3:
                 check("the reminder coming on sends no second copy of the index",
                       copies(fake.main[2]) == 1, "%d copies" % copies(fake.main[2]))
+
+            # A request refused as too long: dsh compacts, which takes the index out, and sends
+            # it again within the step, with no pre-step to put the index back in. The hook it
+            # goes back in through was renamed in dsh 0.4, and nothing said so.
+            if (release_of(plugin["version"]) or ()) >= ONE_COPY_SINCE:
+                filler = os.path.join(ws, "filler.txt")
+                with open(filler, "w", encoding="utf-8", newline="\n") as f:
+                    f.write("".join("line %d of a long file\n" % i for i in range(2000)))
+                look = {"tool": "read", "args": {"file_path": filler}}
+                too_long = ("This model's maximum context length is %d tokens. However, you "
+                            "requested %d tokens." % (window, window + 1))
+                summary = "The long file was read twice."
+                with FakeLLM([look, look, {"refuse": too_long}, {"text": summary}]) as fake:
+                    code, out, err = run(dsh + ["--profile", PROFILE, "Read the long file twice."],
+                                         cwd=ws, env=dsh_env(home, fake.base_url), timeout=300)
+                sizes = [len(heard(b)) for b in fake.main]
+                if check("a request refused as too long is compacted and sent again",
+                         code == 0 and len(sizes) == 5 and sizes[4] < sizes[2]
+                         and summary in heard(fake.main[4]),
+                         "exit %s, request sizes %s: %s" % (code, sizes, tail(err or out))):
+                    check("the request sent again after that compaction carries the index, once",
+                          copies(fake.main[4]) == 1 and RECALL_MARK in heard(fake.main[4]),
+                          "%d copies" % copies(fake.main[4]))
 
     code, out, err = run(dsh + ["plugin", "--profile", PROFILE, "remove", "dsh-engramory"],
                          cwd=work, env=quiet, timeout=600)

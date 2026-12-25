@@ -56,6 +56,8 @@ as each did while the index was in dsh's runtime context; and that **every tool 
 `REVIEWED_TOOLS`** (guarded writes, read-only/state operations, delegated agents,
 documented shell bypasses). An unknown tool fails the run until reviewed, and a new
 direct file writer needs guard support; a reviewed shell tool can still bypass the cap.
+Then a request is refused as too long: dsh compacts and sends it again within the step, and
+that request must carry the index, once (plugin 1.3.0 on).
 Last, `dsh plugin remove` must drop the row and leave a profile that boots and answers.
 
 ## `pass`, `fail`, `error`
