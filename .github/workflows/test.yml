@@ -32,6 +32,8 @@ jobs:
         run: python tests/test_index_guard.py
       - name: tool tests
         run: python tests/test_tools.py
+      - name: trace tests
+        run: python tests/test_trace.py
       - name: codex installer tests
         run: python tests/test_codex_init.py
       # Uninstall deletes from user-owned files, so its fail-safe behaviour (malformed

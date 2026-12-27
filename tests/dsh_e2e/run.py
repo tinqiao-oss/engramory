@@ -24,7 +24,10 @@ host, one dsh release at a time:
      a release that offers `apply_patch`, the same cap through patches;
   5. checks the skill was advertised and that every tool dsh offers is in
      REVIEWED_TOOLS (an unreviewed one could write files straight past the cap);
-  6. removes the plugin and boots once more.
+  6. checks the reminder to save before compaction both headless and in a real
+     `dsh web` session, where the preset has its own compaction engine, and checks
+     the index reaches the model once in each request;
+  7. removes the plugin from the headless profile and boots once more.
 
 A failure of dsh's own setup (it would not install, the profile template changed, the
 registry was unreachable) is recorded as `error`: it says nothing about the plugin. A
@@ -41,6 +44,7 @@ npm registry. Exits non-zero unless every release passed.
 """
 import argparse
 import datetime
+import http.cookiejar
 import json
 import os
 import re
@@ -50,6 +54,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
@@ -70,14 +79,8 @@ SKILL_MARKS = ("Curated file-based long-term memory", "策展式文件长期记�
 # before (index.js renderIndex()).
 RECALL_MARK = "- [e2e-recall-marker](e2e.md) - injected, never read"
 INDEX_HEADS = ("Project memory index (", "项目记忆索引（")  # index.js renderIndex(): change both together
-# The reminder to save before dsh compacts, in either language (index.js TEXT.compactionSoon),
-# and the shares of the window a conversation is made to report: well short of where the
-# plugin reminds, and past it but short of where dsh compacts — 0.58 and 0.69 of the window
-# with the output dsh's DeepSeek route reserves by default (0.85 of the point dsh compacts
-# at, for the first; dsh before 0.1.7 reserves none, and is reminded from 0.68). Past the
-# second, dsh 0.4 does compact, however short the conversation: it no longer keeps a tail.
+# The reminder to save before dsh compacts, in either language (index.js TEXT.compactionSoon).
 REMINDER_MARKS = ("close to its context limit", "快到上下文上限了")
-QUIET_SHARE, REMIND_SHARE = 0.3, 0.64
 # The plugin release that brought the reminder (CHANGELOG 1.0.7): an older one, checked as
 # published, has none to look for.
 REMINDER_SINCE = (1, 0, 7)
@@ -312,6 +315,82 @@ def tool_results(body):
     return out
 
 
+def web_session(dsh, home, ws, fake, check):
+    """Log in through dsh web's printed URL and send one prompt, as the web app does.
+
+    Whatever stops it is a failure of the plugin's run, not of the setup: the same dsh and
+    plugin have already answered headless, so a web app that does not start may be our doing.
+    """
+    kw = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+          else {"start_new_session": True})
+    p = None
+    stage = "web boot"
+    try:
+        p = subprocess.Popen(dsh + ["--profile", "web", "--no-open", "--port", "0"],
+                             cwd=ws, env=dsh_env(home, fake.base_url), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             encoding="utf-8", errors="replace", **kw)
+        lines = []
+        threading.Thread(target=lambda: [lines.append(line) for line in p.stdout], daemon=True).start()
+        deadline = time.monotonic() + 120
+        while True:
+            url = re.search(r"(https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+)/\?token=\S+", "".join(lines))
+            if url:
+                break
+            if p.poll() is not None or time.monotonic() >= deadline:
+                return check(stage, False, "no login URL, exit %s: %s" % (p.poll(), tail("".join(lines))))
+            time.sleep(0.2)
+
+        stage = "web login"
+        base = url.group(1)
+        jar = http.cookiejar.CookieJar()
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar))
+        with op.open(url.group(), timeout=30) as reply:
+            if not jar:
+                return check(stage, False, "HTTP %s, no cookie: %s" % (
+                    reply.status, tail(reply.read(600).decode("utf-8", "replace"))))
+
+        def rpc(method, request):
+            body = json.dumps({"type": "client-request", "rpcId": str(uuid.uuid4()), "method": method,
+                               "payload": {"args": {"request": request}}}).encode()
+            req = urllib.request.Request(base + "/api/" + method, data=body,
+                                         headers={"content-type": "application/json", "origin": base})
+            with op.open(req, timeout=60) as reply:
+                raw = reply.read().decode("utf-8", "replace")
+            try:
+                result = json.loads(raw)["result"]
+                if result["ok"] and isinstance(result["value"], dict):
+                    return result["value"]
+            except (ValueError, TypeError, KeyError):
+                pass
+            raise ValueError("unexpected reply: " + tail(raw))
+
+        stage = "web session/create"
+        created = rpc("session/create", {"cwd": ws})
+        if not created.get("sessionId"):
+            return check(stage, False, tail(str(created)))
+        stage = "web session/prompt"
+        sent = rpc("session/prompt", {"requestId": str(uuid.uuid4()), "sessionId": created["sessionId"],
+                                      "mode": "queue", "content": [{"type": "text", "text": "Read the memory index."}]})
+        if not sent.get("accepted"):
+            return check(stage, False, tail(str(sent)))
+        deadline = time.monotonic() + 150
+        while len(fake.main) < len(fake.plan) and p.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        return check("web task reached the model", len(fake.main) >= len(fake.plan),
+                     "%d model turns: %s" % (len(fake.main), tail("".join(lines).replace(url.group(), base))))
+    except urllib.error.HTTPError as ex:
+        return check(stage, False, "HTTP %s: %s" % (ex.code, tail(ex.read(600).decode("utf-8", "replace"))))
+    except (OSError, ValueError) as ex:
+        return check(stage, False, tail(str(ex)))
+    finally:
+        if p is not None and p.poll() is None:
+            problem = _kill_tree(p)
+            p.wait(timeout=15)
+            if problem:
+                check("web stopped", False, problem)
+
+
 def check_release(version, plugin, work, node, npm):
     """Run every check against one dsh release; returns (checks, facts)."""
     checks = []
@@ -534,16 +613,18 @@ def check_release(version, plugin, work, node, npm):
 
     # The reminder to save before dsh compacts (index.js compactionReminder), read through
     # dsh's own token meter, projections and compaction engine: one conversation whose model
-    # reports QUIET_SHARE, then REMIND_SHARE, of the window dsh recorded is reminded on the
-    # request after the second report only.
+    # reports two shares of the window dsh recorded is reminded after the second only.
+    # Both are short of where dsh compacts with DeepSeek's defaults: 0.69 of the window up to
+    # 0.3; 0.9 from 0.4, where the output reserved no longer comes off, so 0.64 must be quiet.
     # (a plugin from before the reminder has none to look for)
     if (release_of(plugin["version"]) or ()) >= REMINDER_SINCE:
         window = recorded_window(home)
         if check("dsh recorded a context window", window, "no contextWindow under %s" % home):
-            plan = [{"tool": "read", "args": {"file_path": seeded}, "usage": int(window * QUIET_SHARE)},
-                    {"tool": "read", "args": {"file_path": seeded}, "usage": int(window * REMIND_SHARE)},
-                    {"text": "done"}]
-            with FakeLLM(plan) as fake:
+            shares = (0.64, 0.80) if release_of(version) >= (0, 4, 0) else (0.3, 0.64)
+            # Read the other index so the tool result cannot add a copy of RECALL_MARK.
+            reminder_plan = [{"tool": "read", "args": {"file_path": index}, "usage": int(window * share)}
+                             for share in shares] + [{"text": "done"}]
+            with FakeLLM(reminder_plan) as fake:
                 code, out, err = run(dsh + ["--profile", PROFILE, "Read the memory index."], cwd=ws,
                                      env=dsh_env(home, fake.base_url), timeout=300)
             bodies = [heard(b) for b in fake.main]
@@ -577,6 +658,23 @@ def check_release(version, plugin, work, node, npm):
                     check("the request sent again after that compaction carries the index, once",
                           copies(fake.main[4]) == 1 and RECALL_MARK in heard(fake.main[4]),
                           "%d copies" % copies(fake.main[4]))
+
+                # The web app isolates compaction inside each preset. A headless run alone
+                # still passed when the plugin could not see that engine at all.
+                code, out, err = run(dsh + ["plugin", "--profile", "web", "add", plugin["spec"]],
+                                     cwd=work, env=quiet, timeout=600)
+                if check("web plugin add", code == 0, tail(err or out), infra=True):
+                    with FakeLLM(reminder_plan) as web:
+                        ran = web_session(dsh, home, ws, web, check)
+                    if ran:
+                        bodies = [heard(b) for b in web.main]
+                        counts = [b.count(RECALL_MARK) for b in bodies]
+                        check("web: one copy of the index in every request", counts == [1, 1, 1],
+                              "copies in requests: %s" % counts)
+                        reminded = [any(m in b for m in REMINDER_MARKS) for b in bodies]
+                        check("web: reminded to save only after the second report",
+                              reminded == [False, False, True],
+                              "reminder in requests: %s, shares %s" % (reminded, shares))
 
     code, out, err = run(dsh + ["plugin", "--profile", PROFILE, "remove", "dsh-engramory"],
                          cwd=work, env=quiet, timeout=600)
@@ -638,11 +736,13 @@ def resolve_plugin(spec, root, npm):
 
 
 def record(runs):
+    replaced = {(r["dsh"], r["source"], r["platform"]) for r in runs}
     kept = [r for r in load_runs(RESULTS)
-            if not any((r.get("dsh"), r.get("plugin"), r.get("source"), r.get("platform"))
-                       == (n["dsh"], n["plugin"], n["source"], n["platform"]) for n in runs)]
+            if r.get("plugin") == runs[0]["plugin"]
+            and (r.get("dsh"), r.get("source"), r.get("platform")) not in replaced]
     data = {
-        "about": ("Written by tests/dsh_e2e/run.py --record. A dsh release declared "
+        "about": ("Written by tests/dsh_e2e/run.py --record. Only the plugin version "
+                  "being recorded is kept. A dsh release declared "
                   "\"compatible\" in adapters/dsh/plugin/package.json needs a passing run "
                   "here for the same plugin version AND the same runtime digest "
                   "(evidence.runtime_digest) - tests/test_dsh_plugin.py pins that."),

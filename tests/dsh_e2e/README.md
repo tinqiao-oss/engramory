@@ -58,21 +58,31 @@ documented shell bypasses). An unknown tool fails the run until reviewed, and a 
 direct file writer needs guard support; a reviewed shell tool can still bypass the cap.
 Then a request is refused as too long: dsh compacts and sends it again within the step, and
 that request must carry the index, once (plugin 1.3.0 on).
-Last, `dsh plugin remove` must drop the row and leave a profile that boots and answers.
+
+The reminder to save before compaction is checked headless and (plugin 1.3.0 on) in
+`dsh web`, where the preset has its own compaction engine. The same dsh and plugin run
+under a `web` profile in the same throwaway home. The harness starts it with
+`--no-open --port 0`, logs in through the printed URL, creates a session and sends one
+prompt. The model reports 30% then 64% of the window through dsh 0.3, 64% then 80%
+from 0.4. Only the request after the second report should carry the reminder, and each
+web request must carry the index exactly once.
+
+Last, `dsh plugin remove` must drop the headless row and leave a profile that boots and answers.
 
 ## `pass`, `fail`, `error`
 
 **`error`**: dsh's own setup failed (would not install, `headless` template changed,
 registry unreachable while adding the plugin, the harness crashed); it says nothing
-about the plugin. Anything after that is **`fail`**, a timeout included: a plugin that
-stops dsh from booting must not pass for infrastructure trouble. The exit status is
-non-zero unless every release passed.
+about the plugin. Anything after that is **`fail`**, a timeout or a web app that does not
+start included: a plugin that stops dsh from booting must not pass for infrastructure
+trouble. The exit status is non-zero unless every release passed.
 
 ## The record, and what it is for
 
-`--record` writes each outcome to [`results.json`](results.json), keyed by dsh release,
-plugin version, source (`repo` = `npm pack` of this checkout, `npm` = published) and
-platform, with the tarball integrity, the **runtime digest** ([`evidence.py`](evidence.py):
+`--record` keeps only the plugin version being recorded in [`results.json`](results.json).
+For that version it replaces runs with the same dsh release, source (`repo` = `npm pack`
+of this checkout, `npm` = published) and platform. Each run includes the tarball
+integrity, the **runtime digest** ([`evidence.py`](evidence.py):
 `index.js`, the bundle patch and the package.json fields that decide loading, line
 endings normalised), every check's outcome, the wire format and the tool list.
 

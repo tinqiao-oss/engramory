@@ -424,35 +424,6 @@ def test_utf8_stdin_cjk_write_over_cap_denies(tmp_path):
     assert _decision(out) == "deny", f"CJK payload bypassed the hard cap: {out}"
 
 
-# --- direct runner (no pytest) ---
-
-def _main():
-    import tempfile, shutil, pathlib
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    print(f"hook: {HOOK}\nrunning {len(tests)} tests\n")
-    failed = 0
-    for fn in tests:
-        d = pathlib.Path(tempfile.mkdtemp(prefix="engramory-t-"))
-        try:
-            fn(d)
-            print(f"  PASS  {fn.__name__}")
-        except AssertionError as ex:
-            failed += 1
-            print(f"  FAIL  {fn.__name__}: {ex}")
-        except Exception as ex:  # noqa
-            failed += 1
-            print(f"  ERROR {fn.__name__}: {type(ex).__name__}: {ex}")
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-    print("\n" + ("ALL PASS" if failed == 0 else f"{failed} FAILED"))
-    return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(_main())
-
-
 # --- 0.12.0: per-line prose budget (nudge only, never deny) ---
 
 def _leaky(n=1):
@@ -549,3 +520,32 @@ def test_a_lone_surrogate_does_not_open_the_guard(tmp_path):
     idx = _write(tmp_path / "MEMORY.md", lines=150)
     rc, out = _run(idx, _w(idx, "\n".join(["L"] * 201) + "\ud800"))
     assert rc == 0 and _decision(out) == "deny"
+
+
+# --- direct runner (no pytest) ---
+
+def _main():
+    import tempfile, shutil, pathlib
+    tests = [v for k, v in sorted(globals().items())
+             if k.startswith("test_") and callable(v)]
+    print(f"hook: {HOOK}\nrunning {len(tests)} tests\n")
+    failed = 0
+    for fn in tests:
+        d = pathlib.Path(tempfile.mkdtemp(prefix="engramory-t-"))
+        try:
+            fn(d)
+            print(f"  PASS  {fn.__name__}")
+        except AssertionError as ex:
+            failed += 1
+            print(f"  FAIL  {fn.__name__}: {ex}")
+        except Exception as ex:  # noqa
+            failed += 1
+            print(f"  ERROR {fn.__name__}: {type(ex).__name__}: {ex}")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    print("\n" + ("ALL PASS" if failed == 0 else f"{failed} FAILED"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
