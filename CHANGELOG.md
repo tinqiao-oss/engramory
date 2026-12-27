@@ -6,7 +6,7 @@ All notable changes to Engramory. Versions from 0.1.3 onward are git tags (0.1.0
 says what it promises; before that the plugin had its own (0.1.0–0.3.0). Off Claude
 Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
-## 2.2.2 — unreleased
+## 2.2.2 — 2026-12-27
 
 The dsh plugin's reminder to save before a conversation is compacted now works in dsh's web
 and desktop apps, where it never appeared, and the plugin fits dsh 0.4.
@@ -41,6 +41,9 @@ and desktop apps, where it never appeared, and the plugin fits dsh 0.4.
   two disagree on where notes go. If you ran it, take the block out with
   `python tools/engramory_init.py dsh --project-root <project> --uninstall`; the store and
   its `.gitignore` line stay.
+- **SKILL.md §4.1: an optional memory inbox.** Agents that only read a store can leave
+  proposals in its `inbox/`, one text file each, for the one agent that writes it to check
+  and merge. It is an agreement between agents, off unless you set it up.
 - **SKILL.md: notes that still hold are not deleted to save index space.** The compaction
   procedure told the AI to delete archived notes it wrote no pointer file for; it now keeps
   them, or asks you.
