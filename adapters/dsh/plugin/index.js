@@ -404,7 +404,7 @@ export function apply(ctx, config = {}) {
   if (config.compactionReminder !== false && !closed) {
     const pressure = {}
     for (const [service, key] of [['tokenMeter', 'meter'], ['sessionProjections', 'projections'],
-      ['compaction', 'compaction'], ['llm', 'llm']]) {
+      ['agentPresets', 'presets'], ['compaction', 'compaction'], ['llm', 'llm']]) {
       ctx.inject([service], (inner) => {
         inner.effect(() => {
           const current = inner[service]
@@ -420,7 +420,13 @@ export function apply(ctx, config = {}) {
       name: 'engramory:compaction',
       order: INDEX_CONTEXT_ORDER + 1,
       ...(guarded ? { required: true } : {}),
-      text: (context) => reminder(context),
+      text: (context) => {
+        try {
+          return reminder(context)
+        } catch {
+          return ''
+        }
+      },
     })
   }
 
@@ -885,14 +891,15 @@ async function listStores(settings, registry) {
   // the places it could not read, once each: two workspaces may reach one store
   const failed = new Set()
   // Where the global store is: a home that cannot say leaves it out, and the page says why.
+  let state
   let location
   try {
-    if (homeState().invalid !== undefined) location = 'unknown'
+    state = homeState()
+    if (state.invalid !== undefined) location = 'unknown'
   } catch {
     location = 'unreadable'
   }
-  // the global store not made yet (no note saved to it): said, so that the page still offers
-  // to move it before there is one, beside the projects' stores it lists
+  // A missing store can still be moved before its first save, unless it was moved already.
   let globalAbsent = false
   for (const candidate of list) {
     if (candidate.kind === 'user' && location !== undefined) continue
@@ -925,7 +932,7 @@ async function listStores(settings, registry) {
     ...(failed.size === 0 ? {} : { unreadable: failed.size }),
     ...(pinned === undefined ? {} : { pinned }),
     ...(location === undefined ? {} : { location }),
-    ...(globalAbsent ? { global: 'absent' } : {}),
+    ...(!globalAbsent ? {} : state.moved ? { global: 'unavailable', globalDir: state.store } : { global: 'absent' }),
   }
 }
 
@@ -1465,11 +1472,8 @@ const under = (path, root) =>
   path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
 
 /**
- * dsh-compaction-basic's default ratio, for an engine whose config cannot be read. From
- * dsh 0.1.7 the engine compacts a conversation past `min(window × ratio, window − the
- * output the request reserves − headroom)` — on dsh 0.2 with DeepSeek's defaults (1M
- * window, 256K reserved, 64K headroom) about 0.69 of the window, not 0.8; dsh 0.1.5's
- * past `window × ratio`, its config having no headroom.
+ * dsh-compaction-basic's default ratio through dsh 0.3, for an engine whose config
+ * does not give one.
  */
 const COMPACT_RATIO = 0.8
 /** dsh-compaction-basic's default share of the budget a compaction keeps whole at the end. */
@@ -1489,14 +1493,14 @@ const MODEL_INFO_RETRY_MS = 60000
 
 /**
  * A conversation's reminder to save before dsh compacts it, or '' — per step, synchronously,
- * as dsh asks for runtime context. It works out where dsh-compaction-basic will compact the
- * conversation as that engine does (resolveCompactSpec): its own threshold ratio and
- * headroom (from the engine's config, a model's own policy first), the window the latest
- * request recorded (the `contextPressure` projection), and the output that request
- * reserves — its own cap, else the model's default, else none; the default is asked of dsh
- * once per model in the background (llm.resolveModelInfo, as the engine asks), so until
- * dsh has said there is no reminder. The conversation's size is the engine's own measure
- * (`tokenMeter.measure()`).
+ * as dsh asks for runtime context. In the web and desktop apps each preset has its own
+ * compaction engine, isolated from the global one a headless dsh uses. As that engine does
+ * (resolveCompactSpec), take the lesser of the window times its ratio and the window less
+ * its headroom, a model's own policy first. Through dsh 0.3 the output reserved comes off
+ * the latter too. From 0.4 only a tail kept by ratio needs it. Where needed, use the
+ * request's cap or wait for dsh's answer on the model's default (llm.resolveModelInfo,
+ * once per model in the background). The latest request gives the window (contextPressure),
+ * the engine's own measure the conversation's size (tokenMeter.measure()).
  *
  * Where dsh would not compact there is no reminder — the model is never told of a
  * compaction that will not come: no engine, one that does not compact on its own
@@ -1537,46 +1541,42 @@ function compactionReminder(settings, pressure) {
   return (context) => {
     const session = context?.agent?.session
     if (session === null || typeof session !== 'object') return ''
-    const engine = pressure.compaction
-    let config
-    let route
-    let tokens
-    let window
+    let engine
     try {
-      config = engine?.config
-      if (engine === undefined || config?.auto === false) return ''
-      route = session.requestHeader?.()?.config
-      // the engine compacts only a conversation routed to a model
-      if (typeof route?.provider !== 'string' || !route.provider ||
-        typeof route.model !== 'string' || !route.model) return ''
-      tokens = pressure.meter?.measure(session)?.totalTokens
-      window = pressure.projections?.stateOf(session, 'contextPressure')?.contextWindow
+      engine = pressure.presets?.serviceFor(context.agent, 'compaction')
     } catch {
-      return ''
+      // fall back to the global engine, if any
     }
+    engine ??= pressure.compaction
+    const config = engine?.config
+    if (!engine || config?.auto === false) return ''
+    const route = session.requestHeader?.()?.config
+    // the engine compacts only a conversation routed to a model
+    if (typeof route?.provider !== 'string' || !route.provider ||
+      typeof route.model !== 'string' || !route.model) return ''
+    const tokens = pressure.meter?.measure(session)?.totalTokens
+    const window = pressure.projections?.stateOf(session, 'contextPressure')?.contextWindow
     if (!Number.isFinite(tokens) || !count(window) || window === 0) return ''
     const own = Array.isArray(config?.modelPolicies)
       ? config.modelPolicies.find((p) => p?.provider === route.provider && p?.model === route.model)
       : undefined
+    const modern = config !== undefined && 'retainTail' in config
     const ratio = [own?.thresholdRatio, config?.thresholdRatio]
-      .find((r) => Number.isFinite(r) && r > 0 && r <= 1) ?? COMPACT_RATIO
-    // dsh 0.1.7 on: the window less the output reserved and the headroom caps it too
-    const headroom = [own?.headroomTokens, config?.headroomTokens].find(count)
-    let at = window * ratio
-    let budget = window // what the kept tail is a share of: the window, less the output reserved from 0.1.7
-    if (headroom !== undefined) {
+      .find((r) => Number.isFinite(r) && r > 0 && r <= 1) ?? (modern ? 0.9 : COMPACT_RATIO)
+    const headroom = [own?.headroomTokens, config?.headroomTokens].find(count) ?? (modern ? 32768 : undefined)
+    const keepsTail = !modern || (own?.retainTail ?? config.retainTail)
+    const retention = [own, config].find((p) => p?.retainTokens !== undefined || p?.retainRatio !== undefined)
+    let budget = window
+    if (modern ? keepsTail && !count(retention?.retainTokens) : headroom !== undefined) {
       const reserve = count(route.maxTokens) ? route.maxTokens : defaultReserve(route.provider, route.model)
       if (reserve === undefined) return ''
       budget = window - reserve
-      at = Math.min(at, budget - headroom)
+      if (budget <= 0) return ''
     }
-    at = Math.floor(at)
+    const at = Math.floor(Math.min(window * ratio, (modern ? window : budget) - (headroom ?? 0)))
     if (!(at > 0)) return ''
     // the tail a compaction keeps whole (resolveRetention: a model's own first, either kind);
     // one no smaller than the point to compact at is a budget the engine refuses to work with.
-    // From dsh 0.4 it keeps none unless told to (`retainTail`, which older ones do not have).
-    const keepsTail = (own?.retainTail ?? config?.retainTail) !== false
-    const retention = [own, config].find((p) => p?.retainTokens !== undefined || p?.retainRatio !== undefined)
     const retain = count(retention?.retainTokens) ? retention.retainTokens
       : Math.floor(budget * (Number.isFinite(retention?.retainRatio) ? retention.retainRatio : COMPACT_RETAIN))
     if (keepsTail && retain >= at) return ''
@@ -2008,7 +2008,7 @@ function jsonOf(text) {
 
 /**
  * Where the global store is, as the dsh home says: `{ root, fallback, store, retired }`,
- * `store` its default place (`fallback`) unless the home's file names another. `invalid`
+ * `store` its default place (`fallback`) unless the home's file names another (`moved`). `invalid`
  * where that file cannot be taken as written — `store` is then undefined: no place is guessed.
  * A home on another machine is not read here (the guard and recall run on dsh's main thread):
  * its default place is the store, and no move is made there. Throws on an error but "nothing
@@ -2023,6 +2023,7 @@ function homeState() {
   if (pointer.bad) return { ...state, store: undefined, invalid: 'pointer' }
   if (!pointer.absent) {
     state.store = pointer.store ?? fallback
+    state.moved = !samePlace(state.store, fallback)
     state.retired = pointer.retired
   }
   return state
@@ -2421,7 +2422,7 @@ async function sourceProblem(state) {
     stat = await fsp.lstat(state.store)
   } catch (error) {
     if (!absent(error)) return 'unreadable'
-    return samePlace(state.store, state.fallback) ? undefined : 'unavailable'
+    return state.moved ? 'unavailable' : undefined
   }
   if (stat.isSymbolicLink()) return 'link'
   if (!stat.isDirectory()) return 'notDir'
@@ -3703,7 +3704,7 @@ const TEXT = {
 /**
  * Where the stores are, as the skill states it: the pinned index alone, or the global
  * store — under `$DSH_HOME` unless the user moved it (homeState); the one store a plugin-only
- * install has, which the model creates on its first save — beside which a project may hold
+ * install has, which the model may create only at the default place — beside which a project may hold
  * its own, created by the user only. Without this, a model in a fresh workspace wrote its
  * first index into the session's directory, where neither recall nor the memory page looks,
  * after searching the disk. Where the home cannot say where the store is, `unknown`: the
@@ -3718,15 +3719,15 @@ function storesOf(settings) {
   if (settings.indexPath !== undefined) {
     return { ...how, pinned: settings.indexPath, indexName: basename(settings.indexPath) }
   }
-  let global
+  let state
   try {
-    global = homeState().store
+    state = homeState()
   } catch {
     // unreadable just now: as unknown
   }
-  return global === undefined
+  return state?.store === undefined
     ? { ...how, unknown: true, indexName: settings.indexName }
-    : { ...how, global, indexName: settings.indexName }
+    : { ...how, global: state.store, moved: state.moved, indexName: settings.indexName }
 }
 
 /** Where the global store is, as the built-in skill names it: a key that changes when it moves. */
@@ -3757,12 +3758,13 @@ function whereEn(stores, companion) {
   const store = stores.pinned !== undefined
     ? [`This host pins one index: ${code(stores.pinned)}${qualified(stores.pinned) ? '' : ', relative to your working directory'}.`,
     'Its folder is the store: every note goes there, beside it.']
-    : [stores.unknown
-      ? 'Your store is the global one, but where it is cannot be read just now (the user sees why on this plugin\'s settings page): until your context names it again, do not save to it.'
-      : `Your store is the global one: ${code(stores.global)}, its index ${code(stores.indexName)}.`,
-    'It serves every conversation, whatever its working directory. Write every note there,',
-    'beside the index; on the first save, create the folder and the index if they do not',
-    'exist yet.',
+    : [...(stores.unknown
+      ? ['Your store is the global one, but where it is cannot be read just now (the user sees why on this plugin\'s settings page): until your context names it again, do not save to it.']
+      : [`Your store is the global one: ${code(stores.global)}, its index ${code(stores.indexName)}.`,
+        'It serves every conversation, whatever its working directory. Write every note there, beside the index.',
+        stores.moved
+          ? 'If the folder is missing, tell the user its drive or synced folder is unreachable and do not create the folder or save elsewhere. If only the index is missing, create it.'
+          : 'On the first save, create the folder and the index if they do not exist yet.']),
     '',
     stores.injected
       ? 'A project can have a store of its own, `.engramory-memory/` in the project\'s root, but only the user creates one — never create it yourself. Where a project has one, your context shows its index as "Project memory index":'
@@ -3784,11 +3786,13 @@ function whereZh(stores, companion) {
   const store = stores.pinned !== undefined
     ? [`本宿主固定了一个索引：${code(stores.pinned)}${qualified(stores.pinned) ? '' : '（相对你的工作目录）'}。`,
     '它所在的文件夹就是记忆库：每条笔记都写在那里，放在索引旁边。']
-    : [stores.unknown
-      ? '你的记忆库是全局库，但现在读不出它在哪（原因用户在本插件的设置页能看到）：上下文再次给出它的位置之前，别往里存。'
-      : `你的记忆库是全局库：${code(stores.global)}，索引是 ${code(stores.indexName)}。`,
-    '不管会话的工作目录在哪，用的都是它。每条笔记都写在那里，放在索引旁边；第一次保存时，',
-    '文件夹或索引还不存在就新建。',
+    : [...(stores.unknown
+      ? ['你的记忆库是全局库，但现在读不出它在哪（原因用户在本插件的设置页能看到）：上下文再次给出它的位置之前，别往里存。']
+      : [`你的记忆库是全局库：${code(stores.global)}，索引是 ${code(stores.indexName)}。`,
+        '不管会话的工作目录在哪，用的都是它。每条笔记都写在那里，放在索引旁边。',
+        stores.moved
+          ? '如果文件夹不在，告诉用户那个盘或同步文件夹现在访问不了，别新建文件夹，也别存到别处。只缺索引就新建索引。'
+          : '第一次保存时，文件夹或索引还不存在就新建。']),
     '',
     stores.injected
       ? '项目也可以有自己的库——项目根目录下的 `.engramory-memory/`——但只能由用户来建，你绝不自己建。某个项目有自己的库时，上下文里会出现它的「项目记忆索引」：'

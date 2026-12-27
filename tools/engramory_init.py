@@ -476,8 +476,8 @@ def _dsh_note(index_display, check_display, protocol_display,
               setup_display="AGENT-SETUP.md", **_kwargs):
     return f"""DeepSeek Harness (dsh) specifics:
 
-- This block lives in `$DSH_HOME/AGENTS.md` (default `~/.dsh/AGENTS.md`), which dsh's
-  `agent-instructions` plugin loads at the start of every session — its candidate list is
+- This `AGENTS.md` block is for dsh without the `dsh-engramory` plugin. dsh's
+  `agent-instructions` plugin loads it at session start — its candidate list is
   the hardcoded `["AGENTS.md", "CLAUDE.md"]`, so nothing needs registering.
 - Do NOT copy this block into a sibling `CLAUDE.md`. dsh collapses same-directory
   candidates only while they stay byte-identical after trimming; once the two drift, BOTH

@@ -875,7 +875,7 @@ test('client: the memory page\'s how-to is open only while there is no memory', 
   assert.equal(howTo().props.open, false)
   assert.equal(textOf(findAll(howTo(), (n) => n.type === 'summary')[0]), zh.howTo)
   assert.deepEqual(findAll(howTo(), (n) => n.type === 'li').map(textOf),
-    [zh.howToSay, zh.howToRecall, zh.howToEdit, zh.howToMove, zh.howToSocial])
+    [zh.howToSay, zh.howToRecall, zh.howToEdit, zh.howToImport + ' ' + zh.importCopy, zh.howToMove, zh.howToSocial])
   const openFor = async (stores) => {
     const page = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ stores }) }, { zh: true })
     await page.view.settle()
@@ -1118,6 +1118,32 @@ test('client: a type tab keeps that type\'s notes, with the name filter, and let
   assert.equal(tab('feedback').props['aria-pressed'], false)
   assert.equal(tab('all').props['aria-pressed'], true)
   assert.equal(rowsOf(view.tree).length, 5)
+})
+
+test('client: the how-to copies import instructions even with no store, or shows them to select by hand', async () => {
+  for (const refused of [false, true]) {
+    const copied = []
+    await withNavigator({ clipboard: { writeText: async (text) => {
+      if (refused) throw new Error('denied')
+      copied.push(text)
+    } } }, async () => {
+      const { view, sent, zh } = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ stores: [] }) }, { zh: true })
+      await view.settle()
+      const before = sent.length
+      button(view.tree, zh.importCopy).props.onClick()
+      await view.settle()
+      assert.equal(sent.length, before)
+      if (refused) {
+        const [shown] = findAll(view.tree, (n) => n.type === 'textarea')
+        assert.equal(shown.props.value, zh.importPrompt)
+        assert.equal(shown.props.readOnly, true)
+        assert.ok(textOf(view.tree).includes(zh.tidyFailed))
+      } else {
+        assert.deepEqual(copied, [zh.importPrompt])
+        assert.ok(button(view.tree, zh.tidyCopied))
+      }
+    })
+  }
 })
 
 test('client: each store copies tidy-up instructions naming its folder, or shows them to select by hand', async () => {
@@ -1482,6 +1508,19 @@ test('client: a place the store is in already reads where it is again', async ()
     await settleUntil(view, /placeSame/)
     assert.equal(sent.filter((s) => s.method === 'GET' && s.url === STORE).length, 2, 'read again')
   })
+})
+
+test('client: a missing moved store shows its address, with or without project stores, and cannot be moved', async () => {
+  const globalDir = 'D:\\Sync\\Memory'
+  for (const stores of [[], [memoryData().stores[1]]]) {
+    const data = memoryData({ stores, global: 'unavailable', globalDir })
+    const { view, zh } = await memoryPage({ [`GET ${MEMORY}`]: data }, { zh: true })
+    await view.settle()
+    assert.ok(textsOf(view.tree, 'eng-note').includes(zh.globalUnavailable.replace('{dir}', globalDir)))
+    assert.ok(!textOf(view.tree).includes(zh.empty))
+    assert.equal(findAll(view.tree, (n) => n.type === 'button' && textOf(n) === zh.placeChange).length, 0)
+    assert.equal(findAll(view.tree, (n) => n.props.className === 'eng-howto')[0].props.open, false)
+  }
 })
 
 test('client: with no memory yet, the store can be moved before there is any, from beside the note', async () => {

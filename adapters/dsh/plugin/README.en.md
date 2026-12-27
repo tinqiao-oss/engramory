@@ -16,7 +16,8 @@ which is general-purpose agent memory: Claude Code, Codex and others can use the
 - **The memory index comes along by itself.** The index, `MEMORY.md`, lists the notes
   by name. The plugin brings it into the conversation as a message, so the AI knows
   what it has saved without reading a file first, and opens a note when it needs the
-  detail. It is sent again only when it changes (a write, another project, a
+  detail. Chat mode and Minimal mode carry the index only with companion mode on.
+  It is sent again only when it changes (a write, another project, a
   compacted conversation): a write shows up on the next request, and a long
   conversation does not fill up with copies of it. Whatever is past the cap is left out,
   and the AI is told to compact.
@@ -65,10 +66,11 @@ yet.
   is set); the memory page can move it to another folder (see
   [Moving the store](#moving-the-store)). With the plugin alone this is the only store;
   the AI creates it on its first save.
-- **A project store** (optional), `.engramory-memory/` in a project's root, is created
-  by you only: run `python tools/engramory_init.py dsh --project-root <project>` from
-  the Engramory repo, which also git-ignores it. Where one exists, what holds only in
-  that project goes there; everything else stays in the global store.
+- **A project store** (optional) is created only by you. What holds only in that
+  project goes there. Everything else stays in the global store.
+  1. In the project's root, create `.engramory-memory/MEMORY.md` with `# Memory Index`
+     on the first line.
+  2. Add `.engramory-memory/` to the project's `.gitignore`.
 
 Only one AI may write a store; two writers overwrite each other. To share it, let the
 others read it only: see [one writer, many readers](https://github.com/tinqiao-oss/engramory/blob/master/adapters/reader/README.md). Memories are plain text and carry machine-local detail. Inside a project's git repo
@@ -101,8 +103,8 @@ companion switch on the settings page, or set `companion: true`.
 
 ## Bridges and other people's accounts
 
-The memory goes to every conversation, and every profile under one dsh home shares the
-global store. A bridge plugin that brings other people's messages in from QQ, WeChat,
+Every profile under one dsh home shares the global store.
+A bridge plugin that brings other people's messages in from QQ, WeChat,
 Douyin or Bilibili gives their conversations your memory too: run such a character under
 a dsh home of its own (`DSH_HOME`), or without Engramory in its profile — another
 profile in the same home is not enough. Their conversations then get neither your memory
@@ -145,7 +147,9 @@ either way.
   rather than counting that as nothing. Read-only, never a note's text; a name and *Open
   the folder* open on the machine dsh runs on; a machine with no desktop (a headless
   server, a session over SSH) shows neither. A short *How to use
-  it* follows, open while there is no memory yet. At the foot, where to send feedback
+  it* follows, open while there is no memory yet; its *Copy import instructions* is for
+  memory you have in another AI or in your notes: the AI in dsh reads it, picks what to
+  keep and shows you the list before it writes. At the foot, where to send feedback
   (the plugin itself never goes online; you open the links): a new GitHub issue (its body pre-filled with
   the plugin's version and the OS family, no path and no note), or an email, with a button
   that copies the address.

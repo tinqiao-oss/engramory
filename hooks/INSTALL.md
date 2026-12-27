@@ -8,6 +8,9 @@ a hook that enforces the index cap. Other hosts: [PORTING.md](../PORTING.md).
 Paste [`rules-snippet.md`](../rules-snippet.md) into Claude Code's always-loaded
 rules: `%USERPROFILE%\.claude\CLAUDE.md` on Windows, `~/.claude/CLAUDE.md` on
 macOS / Linux, or a project's `CLAUDE.md` for that project only.
+Claude Code 2.1.277 and later reads a project's `AGENTS.md` only until the project
+has a `CLAUDE.md`, so put `@AGENTS.md` on its own line in the new file or use
+`~/.claude/CLAUDE.md`, which leaves that lookup unchanged.
 
 ## 2. (Optional) Register the full spec as a skill — Claude Code
 
@@ -36,8 +39,9 @@ bypass it; see [the reliability ladder](../PORTING.md#4-enforce-the-size-cap--th
    `.claude/settings.json` (one project).
 2. Merge in the `hooks` block from [`settings.snippet.json`](settings.snippet.json).
    It uses the **exec form** (`"command"` = the interpreter, `"args"` = its arguments),
-   which Claude Code spawns with **no shell**: the path in `args` needs no quoting or
-   escaping, even under `Program Files`.
+   which Claude Code spawns with **no shell**. The path in `args` needs no shell quoting,
+   even under `Program Files`. The file is JSON, though: on Windows write the path with
+   forward slashes (`C:/path/to/engramory_index_guard.py`) or double every backslash.
 3. Put the absolute path to `engramory_index_guard.py` in `args`.
 4. Set `"command"` to the Python that runs it: `python3` on macOS / Linux, `python` on
    Windows, or, most robust anywhere, the absolute path printed by

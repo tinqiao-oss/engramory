@@ -63,6 +63,7 @@ dsh 桌面版也可以在插件页搜 `dsh-engramory` 安装。装好就能用�
 ### Claude Code
 
 1. 把 [`rules-snippet.md`](rules-snippet.md) 贴进 `~/.claude/CLAUDE.md`（所有项目）或项目的 `CLAUDE.md`。
+   从 2.1.277 起，Claude Code 会读项目里单独的 `AGENTS.md`，但项目一有 `CLAUDE.md` 就不再读它，所以要在新建的 `CLAUDE.md` 里单独写一行 `@AGENTS.md`，或改用不影响它的 `~/.claude/CLAUDE.md`。
 2. 可选：把本仓库复制或链接为 Claude Code 技能目录下的 `engramory/`，让 [`SKILL.md`](SKILL.md) 按需可用。
 3. 按 [`hooks/settings.snippet.json`](hooks/settings.snippet.json) 在 `settings.json` 里注册写前 hook。
 

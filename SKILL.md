@@ -608,8 +608,9 @@ judgment are your job either way.
    — 12 notes`, where that one file lists what was archived. A bare
    `archived: <topic>` line names no file: recall never scans `archive/` and the
    doctor deliberately skips it, so those notes become undiscoverable — kept on
-   disk, but effectively deleted. If you will not write the pointer file, delete
-   the notes outright and say so; silently stranding them is the worse outcome.
+   disk, but effectively deleted. Never drop still-correct notes to save index
+   space. Keep the files and write the pointer file, or ask the user before
+   dropping them.
    A companion's `moment` notes are folded by month instead, never deleted (§2.2):
    the oldest month's notes move into `archive/`, `archive/moments-YYYY-MM.md` lists
    them, and one pointer line to that list stays in the index. Its `upcoming` and

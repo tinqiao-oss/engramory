@@ -8,9 +8,17 @@ Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
 ## 2.2.2 — unreleased
 
-The dsh plugin now fits dsh 0.4, whose first alpha (0.4.0-alpha.1) came out on 2026-12-23.
-On dsh 0.3 and earlier it works as 2.2.1 does.
+The dsh plugin's reminder to save before a conversation is compacted now works in dsh's web
+and desktop apps, where it never appeared, and the plugin fits dsh 0.4.
 
+- **dsh: the reminder to save before a compaction now appears in the web and desktop apps.**
+  Since it came in 1.0.7 it only worked headless: the apps keep a compaction engine of their
+  own for each mode, which the plugin did not see. What a long conversation had not saved by
+  then was left to dsh's summary.
+- **dsh: on dsh 0.4 that reminder comes when dsh is about to compact, not long before.** 0.4
+  compacts later, at 90% of the window by default. A model with a small window is reminded
+  too: the plugin took it for one dsh would not compact, which was so while dsh kept the end
+  of the conversation whole; 0.4 no longer does by default.
 - **dsh: on dsh 0.4 the index goes back in after a request too long for the model.** dsh
   then compacts the conversation, which takes the index out, and sends the request again.
   The plugin puts the index back in before that, through a hook 0.4 renamed, so the request
@@ -19,11 +27,29 @@ On dsh 0.3 and earlier it works as 2.2.1 does.
 - **dsh: on dsh 0.4 the memory page lists project stores again.** 0.4 keeps a workspace's
   folder in another place, and the page showed the global store alone. The stores
   themselves, and what the AI reads of them, were not affected.
-- **dsh: on dsh 0.4 a model with a small window is reminded to save before a compaction
-  too.** The plugin took it for one dsh would not compact, which was so while dsh kept the
-  end of the conversation whole; 0.4 no longer does by default.
-- Run end to end on dsh 0.2.1-rc.5, 0.2.2-rc.5, 0.3.0-rc.2 to rc.5 and 0.4.0-alpha.1. The
-  run now also has a request refused as too long, and looks for the index in the next one.
+- **dsh: a moved store that is not there is no longer shown as "no memory yet".** With its
+  drive unplugged or its synced folder gone, the page now says where the store should be,
+  and the AI is told not to start a new one there.
+- **dsh: *Copy import instructions* on the memory page**, under *How to use it*: a prompt
+  for the AI to bring in what you have in another AI or in your notes. It asks the AI to
+  show you the list before it writes anything.
+- **dsh: the memory page and the README now say that Chat mode and Minimal mode carry the
+  index only with companion mode on.** They said every conversation did.
+- **dsh: a project store beside the plugin is made by hand** — one file and one `.gitignore`
+  line (plugin README, *Install*). `engramory_init.py dsh --project-root`, which the README
+  named before, also writes an `AGENTS.md` block meant for dsh without the plugin, and the
+  two disagree on where notes go. If you ran it, take the block out with
+  `python tools/engramory_init.py dsh --project-root <project> --uninstall`; the store and
+  its `.gitignore` line stay.
+- **SKILL.md: notes that still hold are not deleted to save index space.** The compaction
+  procedure told the AI to delete archived notes it wrote no pointer file for; it now keeps
+  them, or asks you.
+- **Claude Code: two traps in the setup are spelled out.** A Windows path in the hook's JSON
+  needs forward slashes or doubled backslashes (the guide said no escaping was needed), and a
+  new project `CLAUDE.md` stops Claude Code from reading the project's `AGENTS.md`.
+- Run end to end on dsh 0.2.1-rc.5, 0.2.2-rc.5, 0.3.0-rc.2 to rc.5 and 0.4.0-rc.1. The run
+  now also drives a conversation through the real `dsh web`, where it looks for the index
+  and the reminder, and has a request refused as too long.
 
 ## 2.2.1 — 2026-12-19
 

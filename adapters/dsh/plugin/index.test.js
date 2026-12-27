@@ -2488,7 +2488,7 @@ test('companion context is required, so a persona preset with optional context o
  * default as dsh 0.1.7 on resolves it, headroom and all) and the model registry — each
  * session's `tokens` and `window` from `now`. `compaction: null` is a dsh with none.
  */
-function pressureOf(now, { projections = projectionRegistry(), compaction = { config: { headroomTokens: 65536 } }, llm } = {}) {
+function pressureOf(now, { projections = projectionRegistry(), compaction = { config: { headroomTokens: 65536 } }, llm, agentPresets } = {}) {
   const fold = projections.stateOf
   projections.stateOf = (session, key) => {
     if (key !== 'contextPressure') return fold(session, key)
@@ -2500,6 +2500,7 @@ function pressureOf(now, { projections = projectionRegistry(), compaction = { co
     services: {
       tokenMeter: { measure: (session) => ({ totalTokens: now(session).tokens }) },
       ...(compaction === null ? {} : { compaction }),
+      ...(agentPresets === undefined ? {} : { agentPresets }),
       ...(llm === undefined ? {} : { llm }),
     },
   }
@@ -2608,6 +2609,42 @@ test('the reminder comes before dsh compacts as dsh is set up: the output reserv
   assert.notEqual(said(460000, second), '') // 534464, on at 454294
 })
 
+test('the web app keeps the compaction engine in each conversation\'s preset', () => {
+  const now = { window: 1000000 }
+  const session = routed({ maxTokens: 250000 })
+  const agentPresets = { serviceFor: (agent, name) =>
+    agent.session === session && name === 'compaction' ? { config: { headroomTokens: 65536 } } : undefined }
+  const { said } = reminderOf(now, {}, { compaction: null, agentPresets })
+  assert.notEqual(said(600000, session), '')
+  assert.equal(said(600000), '')
+  agentPresets.serviceFor = () => { throw new Error('no preset') }
+  assert.equal(said(600000, session), '')
+  assert.notEqual(reminderOf(now, {}, { agentPresets }).said(600000), '', 'the global engine still works')
+})
+
+test('dsh 0.4: only a tail kept by ratio needs the output reserved', async () => {
+  const now = { window: 1048576 }
+  const config = { thresholdRatio: 0.9, headroomTokens: 32768, retainTail: false, retainRatio: 0.16 }
+  let asked = 0
+  const llm = { resolveModelInfo: async () => { asked++; return { defaultMaxTokens: 262144 } } }
+  const session = routed()
+  const { said } = reminderOf(now, {}, { compaction: { config }, llm })
+  // min(1048576 × 0.9, 1048576 - 32768), rounded down: 943718, on at 802161
+  assert.equal(said(802160, session), '')
+  assert.notEqual(said(802161, session), '')
+  const fixed = { ...config, retainTail: true, retainTokens: 100000 }
+  assert.notEqual(reminderOf(now, {}, { compaction: { config: fixed }, llm }).said(802161, session), '')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(asked, 0)
+  // 130000 to compact at, 125829 to keep after the reserve, 167772 without it
+  const tail = { ...config, headroomTokens: 918576, retainTail: true }
+  const kept = reminderOf(now, {}, { compaction: { config: tail }, llm })
+  assert.equal(kept.said(120000, session), '')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(asked, 1)
+  assert.notEqual(kept.said(120000, session), '')
+})
+
 test('no reminder where the engine would refuse to compact: a kept tail no smaller than the point', () => {
   // 0.1.7 on: min(800000, 1000000 - 250000 - 640000) = 110000, the tail 0.16 of 750000 = 120000
   const big = { compaction: { config: { headroomTokens: 640000 } } }
@@ -2619,8 +2656,8 @@ test('no reminder where the engine would refuse to compact: a kept tail no small
   // 0.1.5: 80000 to compact at, 90000 to keep
   const old = { compaction: { config: { thresholdRatio: 0.8, retainTokens: 90000 } } }
   assert.equal(reminderOf({ window: 100000 }, {}, old).said(85000), '')
-  // dsh 0.4 keeps no tail unless told to, so it does compact there: at 110000, on at 93500
-  const none = { headroomTokens: 640000, retainTail: false, retainRatio: 0.16 }
+  // dsh 0.4: 1000000 - 890000 = 110000, on at 93500 unless told to keep the tail
+  const none = { headroomTokens: 890000, retainTail: false, retainRatio: 0.16 }
   assert.notEqual(reminderOf({ window: 1000000 }, {}, { compaction: { config: none } }).said(100000), '')
   const kept = { ...none, modelPolicies: [{ provider: 'deepseek', model: 'flash', retainTail: true }] }
   assert.equal(reminderOf({ window: 1000000 }, {}, { compaction: { config: kept } }).said(100000), '')
@@ -3934,6 +3971,10 @@ test('store: with no store yet, a move names the new place and makes its folder'
   assert.deepEqual(fs.readdirSync(to), [])
   // a moved store that is not there now is not one not made yet: a drive not mounted, say
   rmSync(to, { recursive: true })
+  const listed = await withHomeAsync(home, () => memoryMount().call())
+  assert.deepEqual(listed.body.stores, [])
+  assert.equal(listed.body.global, 'unavailable')
+  assert.equal(listed.body.globalDir, to)
   assert.deepEqual(await m.call('POST', { to: join(scratch('mv-none-2'), 'v') }),
     { status: 400, body: { ok: false, error: 'source', reason: 'unavailable' } })
 })
@@ -4189,6 +4230,20 @@ test('store: a home file that cannot be taken as written names no place', async 
   // fixed, it is seen again
   writeJson(join(home, POINTER), { version: 1 })
   assert.match(await withDshHome(home, () => prompt.recall(at(cwd))), /User memory index/)
+})
+
+test('store: the skill lets the AI create only the index of a moved store', () => {
+  const home = scratch('mv-skill')
+  const to = join(scratch('mv-skill-to'), 'vault')
+  writeJson(join(home, POINTER), { version: 1, store: to })
+  for (const [language, warning, first] of [
+    ['en', 'do not create the folder or save elsewhere. If only the index is missing, create it.', 'create the folder and the index'],
+    ['zh', '别新建文件夹，也别存到别处。只缺索引就新建索引。', '文件夹或索引还不存在就新建'],
+  ]) {
+    const content = withDshHome(home, () => mount({ language })).skills[0].content
+    assert.ok(content.includes(to) && content.includes(warning), language)
+    assert.ok(!content.includes(first), language)
+  }
 })
 
 test('store: the home file is taken only as written', async () => {

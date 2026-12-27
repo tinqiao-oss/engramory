@@ -81,6 +81,9 @@ are in the [plugin README](adapters/dsh/plugin/README.en.md).
 
 1. Paste [`rules-snippet.md`](rules-snippet.md) into `~/.claude/CLAUDE.md` (all
    projects) or a project's `CLAUDE.md`.
+   Claude Code 2.1.277 and later reads a project's `AGENTS.md` only until the project
+   has a `CLAUDE.md`, so put `@AGENTS.md` on its own line in the new file or use
+   `~/.claude/CLAUDE.md`, which leaves that lookup unchanged.
 2. Optionally copy or link this repo as `engramory/` in the Claude Code skills
    directory, so [`SKILL.md`](SKILL.md) is available on demand.
 3. Register the pre-write hook in `settings.json` with
