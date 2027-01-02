@@ -16,7 +16,7 @@
 
 > 🤖 **你是被要求安装或检查它的 AI agent？** 先读 [AGENT-SETUP.md](AGENT-SETUP.md)。
 
-> **状态:2.2.2。** 记忆库格式、工具和索引上限从此只在主版本做不兼容改动，见[版本规则](#版本规则)。
+> **状态:2.3.0。** 记忆库格式、工具和索引上限从此只在主版本做不兼容改动，见[版本规则](#版本规则)。
 
 ## 长什么样
 
@@ -56,7 +56,7 @@ updated: 2026-10-31
 dsh plugin --profile <名字> add dsh-engramory
 ```
 
-dsh 桌面版也可以在插件页搜 `dsh-engramory` 安装。装好就能用：记忆默认存在 `~/.dsh/.engramory-memory/`（侧栏「记忆」页里能换位置，插件会整个搬过去），侧栏多一个只读的「记忆」页。配置、大肥鱼模式和上限规则见[插件说明](adapters/dsh/plugin/README.md)。
+dsh 桌面版也可以在插件页搜 `dsh-engramory` 安装。装好就能用：记忆默认存在 `~/.dsh/.engramory-memory/`（侧栏「记忆」页里能换位置，插件会整个搬过去），侧栏多一个「记忆」页，能看、能按时间排、能删。配置、大肥鱼模式和上限规则见[插件说明](adapters/dsh/plugin/README.md)。
 
 ![dsh 里的记忆页](https://raw.githubusercontent.com/tinqiao-oss/engramory/master/adapters/dsh/plugin/screenshots/memory-page.png)
 

@@ -6,6 +6,25 @@ All notable changes to Engramory. Versions from 0.1.3 onward are git tags (0.1.0
 says what it promises; before that the plugin had its own (0.1.0–0.3.0). Off Claude
 Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 
+## 2.3.0 — 2027-01-02
+
+The dsh plugin's memory page now shows when each note was saved, sorts by it, and can delete
+a note.
+
+- **dsh: delete a note on the memory page** (#25). The bin at the right of a note, or of an
+  archived one, asks first. The note is copied to `.engramory-memory.deleted/<date-time>/` in
+  dsh's home folder and checked before it leaves the store, and the index line that only
+  points to it goes too. **The plugin never empties that folder: to be rid of a note for good,
+  delete it there.** A line that also links to something else stays, and the page says so.
+- **dsh: each note shows the day it was saved, and *Newest first* sorts by it** (#26). The day
+  is the one the note says (`created`, and `updated` if later); for a note that says none,
+  the day its file last changed, marked as such.
+- **dsh: the settings page says where the README is.** From dsh 0.4 the plugin's page opens on
+  its settings, with the README under another tab.
+- **dsh: 0.4.0-rc.2 is on the list of releases the plugin was run on.** It is npm's `latest`
+  since 2026-12-29; DSH-Store installs a plugin only on the exact dsh releases it declares.
+- Run end to end on dsh 0.2.1-rc.5, 0.2.2-rc.5, 0.3.0-rc.2 to rc.5, 0.4.0-rc.1 and 0.4.0-rc.2.
+
 ## 2.2.2 — 2026-12-27
 
 The dsh plugin's reminder to save before a conversation is compacted now works in dsh's web

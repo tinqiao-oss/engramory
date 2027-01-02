@@ -1,6 +1,6 @@
 {
   "name": "dsh-engramory",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "DeepSeek Harness 的长期记忆插件：AI 记住的东西存成普通 markdown 文件，自动带上记忆索引（变了才再带），索引有大小上限。",
   "keywords": [
     "dsh-plugin",
@@ -34,7 +34,8 @@
         "0.3.0-rc.3": "compatible",
         "0.3.0-rc.4": "compatible",
         "0.3.0-rc.5": "compatible",
-        "0.4.0-rc.1": "compatible"
+        "0.4.0-rc.1": "compatible",
+        "0.4.0-rc.2": "compatible"
       }
     }
   },

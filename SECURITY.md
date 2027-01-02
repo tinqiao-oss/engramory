@@ -52,6 +52,14 @@ with details and a minimal repro. We aim to acknowledge within a few business da
   host writing to the old place at that moment writes to what becomes the backup. Its
   link checks are on paths, so a process that swaps a folder for a link between a check
   and its use can still redirect the copy (as with the installer, below).
+- **Deleting a note on the dsh plugin's memory page keeps a copy.** The delete route
+  (2.3.0) is the one place the plugin removes a user's file: a regular `.md` file directly
+  in a store the page listed, or in its `archive/`, never a link and never the index, named
+  by the store's id, its directory and the file's name. It is copied to
+  `.engramory-memory.deleted/` in the dsh home and read back first. So a deleted note,
+  a project store's included, stays readable there until the user deletes it: do not take
+  the button for erasure. The route is for the owner's signed-in browser, as the others
+  are, and no tool of the model's reaches it; a model with a shell deletes files without it.
 - **Memory is attacker-influenceable input.** Another process, a synced document or a
   manipulated earlier session can alter the files, and a tampered `feedback` note is a
   *stored prompt injection*. Engramory does not authenticate memory: recall is advisory

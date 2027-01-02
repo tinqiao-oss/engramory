@@ -31,9 +31,10 @@ which is general-purpose agent memory: Claude Code, Codex and others can use the
   compacts what came before into a summary, which need not keep what is worth
   remembering later. As a conversation nears that point, the plugin reminds the AI to
   save that first; the AI is reminded, not you.
-- **A Memory page in the sidebar.** Read-only; it lists the notes by name and opens
-  one in your computer's default app, with a check-up that flags broken links in the
-  index and notes left out of it.
+- **A Memory page in the sidebar.** It lists the notes by name with the day each was
+  saved, by type or newest first; opens one in your computer's default app; deletes one,
+  keeping a copy; and has a check-up that flags broken links in the index and notes left
+  out of it.
 
 ## Install
 
@@ -47,7 +48,7 @@ dsh plugin --profile <name> add dsh-engramory
 To uninstall, use `remove` instead of `add`.
 
 **Name the version to upgrade**, as in `dsh plugin --profile <name> add
-dsh-engramory@2.2.2`: by name alone, pnpm 11 (the desktop app's own included) by default
+dsh-engramory@2.3.0`: by name alone, pnpm 11 (the desktop app's own included) by default
 installs only a version published at least 24 hours ago. From dsh 0.2.2 the desktop
 app's Plugins page has an *Update* for *Engramory memory*; before that there is none:
 uninstall it, then search for `dsh-engramory@<version>` and install that. Restart dsh
@@ -125,13 +126,16 @@ either way.
 - **Settings page:** on dsh's *Plugins* page, open *Engramory memory* to set companion
   mode and the index cap. Saving goes through dsh's own profile editor, which writes your
   profile's `cordis.patch.yml` and reloads the plugin. Only you, signed in, can call it.
+  From dsh 0.4 the page opens on its settings tab; this README is on the Overview tab beside it.
 - **Memory page:** *Memory* in the sidebar. A banner at the top, the plugin's version
   beside its title, says how many notes, stores and archived files are listed and when
   they were read, with the companion mode switch, which saves as you flip it. Below it,
   tabs by note type and a filter by name, over the global store and each workspace's
   project store (with an absolute `indexPath`, that store alone; with a relative one,
-  none). Each note is a row: a mark for its type, its name, its type and size; a plan's
-  row gives its day and how far off it is (a passed date is an outcome to confirm, as a
+  none). Each note is a row: a mark for its type, its name, its type, size and day (the
+  day the note says it was saved, and updated if later; for one that says none, the day
+  its file last changed, marked as such). They are sorted by type; *Newest first* sorts by
+  that day instead, the archive staying by name. A plan's row gives its day and how far off it is (a passed date is an outcome to confirm, as a
   reminder: nothing is archived), and a note past 12 KB or one the index leaves out is
   marked. Beside each store's name: its index fill as a bar (to the nearer of its two
   caps), *Open the folder*, and for the global store *Change location* (see
@@ -139,12 +143,13 @@ either way.
   it: the index's links to files that are not there, the notes not in the index (recall
   starts from the index, so the AI will not find them unless another note links to
   them), notes with no type, notes past 12 KB, an index over the cap; *Copy tidy-up
-  instructions* copies a request for the AI to paste into a conversation, and the plugin
+  instructions* copies a request for the AI to paste into a conversation, and the check-up
   itself changes no file. The check-up goes by file names and the index's links alone,
   never through a symbolic link, and is skipped when the index is over the cap, there is
   too much to check, or a file cannot be read; `engramory_doctor.py` still does the full
   check. Where the listing was cut short or a store could not be read, the page says so,
-  rather than counting that as nothing. Read-only, never a note's text; a name and *Open
+  rather than counting that as nothing. A note's text is never shown. The bin at the right of
+  a row deletes that note (see [Deleting a note](#deleting-a-note)). A name and *Open
   the folder* open on the machine dsh runs on; a machine with no desktop (a headless
   server, a session over SSH) shows neither. A short *How to use
   it* follows, open while there is no memory yet; its *Copy import instructions* is for
@@ -153,6 +158,26 @@ either way.
   (the plugin itself never goes online; you open the links): a new GitHub issue (its body pre-filled with
   the plugin's version and the OS family, no path and no note), or an email, with a button
   that copies the address.
+
+## Deleting a note
+
+On the memory page, click the bin at the right of a note, or of an archived one, and
+confirm. Only you, signed in, can do that; the AI has no way to it. Telling the AI to
+"forget …" works too.
+
+- **A copy is kept first.** The note is copied to
+  `.engramory-memory.deleted/<date-time>/` in dsh's home folder and checked before it
+  leaves the store. Every store's go there, so a project's notes do not end up in the
+  project's git. The plugin never empties that folder: **to be rid of a note for good,
+  delete it there too**.
+- **The index follows.** The line that only points to that note goes with it, and the
+  whole index as it was is kept beside the copy. A line that links to anything else
+  or says something before its link, or an index that is not UTF-8, is left alone; the page says so, and the
+  AI can sort it out with *Copy tidy-up instructions*.
+- **To get one back,** copy it from there into the store and have the AI add it to the index.
+- **What cannot be deleted is left as it is.** A note another program holds open, or one
+  that has just changed, stays, and the page says why. Nothing is deleted while the store
+  is being moved.
 
 ## Moving the store
 
@@ -172,7 +197,7 @@ path, then click *Move it there*:
   new place, each file checked, renamed to the new place and switched to; the old store is
   renamed `<name>.backup-<date-time>` beside where it was, for you to delete once the new
   place looks right. Where a file in it is held open by another program and it cannot be
-  renamed, it stays where it was as the backup, and the page says so. The plugin deletes
+  renamed, it stays where it was as the backup, and the page says so. A move deletes
   nothing.
 - **A failure loses nothing.** One before the switch (too many files, a folder link in the
   store) takes the copy away, and the memory stays where it was; the switch either happens

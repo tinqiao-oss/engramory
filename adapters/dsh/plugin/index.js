@@ -510,7 +510,7 @@ export function apply(ctx, config = {}) {
     if (rowId !== undefined && rowId !== SETTINGS_ROW) return
     if (typeof inner.connection?.fetch?.register !== 'function') return
     for (const route of [...settingsRoutes(inner, config, fiber), memoryRoute(settings, desk),
-      storeRoute(settings, config, desk), pickRoute(desk)]) {
+      deleteRoute(settings, desk), storeRoute(settings, config, desk), pickRoute(desk)]) {
       // A row of the same id in a nested include claims the path first: then this one
       // serves no page, rather than failing to mount.
       inner.effect(() => {
@@ -720,7 +720,7 @@ const ARCHIVE_DIR = 'archive'
 const MAX_DIR_ENTRIES = 2000
 const MAX_WORKSPACES = 200
 const MAX_NOTES = 5000
-/** How much of a note is read for its `type:`: the frontmatter, which opens the file. */
+/** How much of a note is read for its type and its dates: the frontmatter, which opens the file. */
 const HEAD_BYTES = 4096
 /** How long a page waits for a listing, and for the desktop to take a file. */
 const LIST_MS = 10000
@@ -735,13 +735,14 @@ const NOTE_NAME = /^(?![.\s])[^\\/:*?"<>|\u0000-\u001f]{1,240}\.md$/i
 const TIMED_OUT = Symbol('timed out')
 
 /**
- * The memory page's one route. GET lists the stores recall can use, by name only: where each
- * is, its index's size against the cap, its notes' names with their types and sizes, its
+ * The memory page's listing route. GET lists the stores recall can use, by name only: where each
+ * is, its index's size against the cap, its notes' names with their types, sizes and dates, its
  * archive's names, and its check-up (checkUp) — and how many stores could not be read. POST `{ store, file?, archive? }` opens a note or the index in the desktop's own
  * app (an index not named `.md`, in the file manager) — or, with no `file`, shows the store's index in the file manager — through dsh's
  * session controller, which checks the path once more. The page never sends a path: a store
  * is the id the listing gave it, a file a name in that store's directory, and both are found
- * again before anything opens. Nothing is written, and no note's text reaches the page.
+ * again before anything opens. Nothing is written (deleting a note is deleteRoute's), and no
+ * note's text reaches the page.
  *
  * Only the owner reaches it — a signed-in browser, or a program or plugin holding the
  * owner's login — as the settings route: dsh answers exact routes for owner peers alone.
@@ -1103,7 +1104,7 @@ async function contents(store, settings, budget) {
     // a note it could not read is no note without a type, nor of any size: the check-up
     // says so instead
     if (head === UNREAD) unread = true
-    notes.push(head === UNREAD ? { name, type: 'other', unread: true } : { name, type: head.type, bytes: head.bytes })
+    notes.push(head === UNREAD ? { name, type: 'other', unread: true } : { name, ...head })
   }
   const folder = join(store.dir, ARCHIVE_DIR)
   // a folder of its own, not a link out of the store
@@ -1315,7 +1316,7 @@ async function openRegular(path) {
   const handle = await fsp.open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   try {
     const info = await handle.stat()
-    if (info.isFile()) return { handle, size: info.size }
+    if (info.isFile()) return { handle, size: info.size, modified: info.mtimeMs }
   } catch {
     // not even a stat: as not a regular file
   }
@@ -1327,9 +1328,10 @@ async function openRegular(path) {
 const UNREAD = Symbol('unread')
 
 /**
- * A note's type, from its head only (`other` when the head names none), and its size as the
- * open file has it — the page points out a note grown past what one fact needs; UNREAD
- * when unread.
+ * What the page shows of a note, from its head only: its type (`other` when the head names
+ * none) and the days it says it was created and updated; with its size and when it was last
+ * modified as the open file has them — the page points out a note grown past what one fact
+ * needs, and dates one whose head names no day by its file. UNREAD when unread.
  */
 async function noteHead(path) {
   let opened
@@ -1340,8 +1342,8 @@ async function noteHead(path) {
     const head = Buffer.alloc(HEAD_BYTES + 1)
     const { bytesRead } = await opened.handle.read(head, 0, HEAD_BYTES + 1, 0)
     const cut = bytesRead > HEAD_BYTES && head[HEAD_BYTES] !== 0x0a && head[HEAD_BYTES] !== 0x0d
-    return { type: typeIn(head.subarray(0, Math.min(bytesRead, HEAD_BYTES)).toString('utf8'), cut),
-      bytes: opened.size }
+    return { ...headOf(head.subarray(0, Math.min(bytesRead, HEAD_BYTES)).toString('utf8'), cut),
+      bytes: opened.size, modified: opened.modified }
   } catch {
     return UNREAD
   } finally {
@@ -1350,29 +1352,45 @@ async function noteHead(path) {
 }
 
 /**
- * A frontmatter's `type:` as the doctor reads it (tools/engramory_doctor.py `_frontmatter`):
- * between an opening line that is `---` and a closing one that starts the line, indentation
- * ignored (so a host's nested `metadata:` block counts), one matching quote pair stripped.
- * A frontmatter that does not close within the head, a repeated `type`, or a type outside
- * the protocol's reads as `other`.
+ * A frontmatter's `type:`, `created:` and `updated:` as the doctor reads them
+ * (tools/engramory_doctor.py `_frontmatter`): between an opening line that is `---` and a
+ * closing one that starts the line, indentation ignored (so a host's nested `metadata:` block
+ * counts), one matching quote pair stripped. A frontmatter that does not close within the
+ * head, a repeated `type`, or a type outside the protocol's reads as `other`; a day repeated,
+ * or that is none (dayIn), is left out.
  */
-function typeIn(text, cut) {
+function headOf(text, cut) {
   const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)
   if (cut) lines.pop() // the head ends inside its last line
-  if (lines.length === 0 || lines[0].trim() !== '---') return 'other'
-  let type
+  if (lines.length === 0 || lines[0].trim() !== '---') return { type: 'other' }
+  const fields = new Map()
   for (const raw of lines.slice(1)) {
-    if (/^---[ \t]*$/.test(raw)) return NOTE_TYPES.has(type) ? type : 'other'
-    const match = /^\s*type\s*:(.*)$/.exec(raw)
+    if (/^---[ \t]*$/.test(raw)) {
+      const type = fields.get('type')
+      const [created, updated] = [dayIn(fields.get('created')), dayIn(fields.get('updated'))]
+      return {
+        type: NOTE_TYPES.has(type) ? type : 'other',
+        ...(created === undefined ? {} : { created }),
+        ...(updated === undefined ? {} : { updated }),
+      }
+    }
+    const match = /^\s*(type|created|updated)\s*:(.*)$/.exec(raw)
     if (match === null) continue
-    if (type !== undefined) return 'other'
-    const value = match[1].trim()
+    const value = match[2].trim()
     const quote = value[0]
-    type = (quote === '"' || quote === "'") && value.length >= 2 && value.endsWith(quote)
-      ? value.slice(1, -1)
-      : value
+    fields.set(match[1], fields.has(match[1]) ? undefined
+      : (quote === '"' || quote === "'") && value.length >= 2 && value.endsWith(quote)
+        ? value.slice(1, -1)
+        : value)
   }
-  return 'other'
+  return { type: 'other' }
+}
+
+/** The day `value` names, `YYYY-MM-DD`, a time after it or not; undefined for no day of the calendar. */
+function dayIn(value) {
+  const day = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(value ?? '')?.[1]
+  const at = day === undefined ? NaN : Date.parse(`${day}T00:00:00Z`)
+  return Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== day ? undefined : day
 }
 
 /**
@@ -1461,6 +1479,194 @@ async function fileIn(store, name, archived) {
     return NOTE_NAME.test(basename(real)) || indexNamed(basename(real)) ? real : undefined
   } catch {
     return undefined
+  }
+}
+
+/** The memory page's delete route; client.js posts to it relative to the page, as the others. */
+const DELETE_ROUTE = '/api/engramory/memory/delete'
+/**
+ * Where deleted notes are kept, in the dsh home: out of every store, so that no recall, listing
+ * or search of one finds them, and never beside a project's store, where a commit could take a
+ * note its store's ignore rule kept out. A name of this plugin's own (ownName): no store goes there.
+ */
+const DELETED_DIR = `${STORE_DIR}.deleted`
+
+/**
+ * POST `{ store, dir, file, archive? }` deletes one note, or one archived note, of a store the
+ * page listed, and answers `{ ok, backup, left? }` (deleteNote). `dir` is the store's directory
+ * as the page shows it, only compared: an id may name another store by now (a store moved, a
+ * workspace's main directory changed), and the note of that name there is not the one the user
+ * confirmed. One at a time, and none while the global store is moved. Only the owner reaches
+ * it, as the listing; no tool of the AI's does.
+ */
+function deleteRoute(settings, desk) {
+  const remove = async (request) => {
+    let body
+    try {
+      body = await request.json()
+    } catch {
+      return json(400, { ok: false, error: 'invalid', field: 'body' })
+    }
+    const field = !isObject(body) ? 'body'
+      : ['store', 'dir', 'file'].find((key) => typeof body[key] !== 'string') ??
+        (body.archive !== undefined && typeof body.archive !== 'boolean' ? 'archive' : undefined)
+    if (field !== undefined) return json(400, { ok: false, error: 'invalid', field })
+    if (moveClaimed) return json(409, { ok: false, error: 'busy' })
+    moveClaimed = true
+    // a deletion stuck on a drive that never answers keeps the claim until it settles: the page
+    // is told it does not know how that ended
+    const work = deleteNote(settings, desk.workspaceRegistry, body)
+      .then((done) => json(200, { ok: true, ...done }), (error) => {
+        const problem = problemOf(error)
+        return json({ missing: 404, changed: 409 }[problem.error] ?? 500, { ok: false, ...problem })
+      })
+      .finally(() => { moveClaimed = false })
+    const answer = await deadline(work, LIST_MS)
+    return answer === TIMED_OUT ? json(503, { ok: false, error: 'timeout' }) : answer
+  }
+  return { path: DELETE_ROUTE, methods: ['POST'], requestBody: 'buffered', fetch: remove }
+}
+
+/**
+ * Delete a note: copied first, read back and compared, into a folder of its own in the home's
+ * DELETED_DIR; then removed from the store; then the index's lines that only point to it are
+ * taken out (withoutPointers), the whole index as it was being kept beside the note's copy.
+ * Nothing is removed before its copy is checked, and one that cannot be removed (something
+ * holds it open) leaves the store as it was. Once the note is gone, an index that could not be
+ * rewritten stays as it is and is reported (`left`): the check-up names the pointer then.
+ * What is kept is the user's to delete; the plugin never looks in there again.
+ */
+async function deleteNote(settings, registry, body) {
+  const candidate = candidatesOf(settings, registry).list.find((c) => c.id === body.store)
+  const store = candidate === undefined ? undefined : await locate(candidate, settings)
+  if (store === undefined) throw moveError('missing')
+  if (store.dir !== body.dir) throw moveError('changed')
+  const archived = body.archive === true
+  const file = NOTE_NAME.test(body.file) ? await fileIn(store, body.file, archived) : undefined
+  // the index is not a note, whatever spelling of its name the disk takes, nor is the file an
+  // index that is a link leads to
+  const indexFile = await fsp.realpath(join(store.dir, store.indexName)).catch(() => undefined)
+  if (file === undefined || (indexFile !== undefined && folded(indexFile) === folded(file))) throw moveError('missing')
+  const stat = await fsp.lstat(file)
+  if (stat.size > MAX_MOVE_BYTES) throw moveError('tooBig')
+  const index = await withoutPointers(store, file, archived)
+  const bytes = await fsp.readFile(file)
+  const backup = await deletedFolder()
+  const note = join(backup, basename(file))
+  // an archived note may be an old index, of the index's own name
+  const old = join(backup, fold(basename(file)) === fold(store.indexName) ? `index-${store.indexName}` : store.indexName)
+  let copied = false
+  try {
+    await writeChecked(note, bytes, stat, true)
+    if (index.after !== undefined) await writeChecked(old, index.before, index.stat, true)
+    copied = true
+    await persist(async () => {
+      // what goes is what was copied: a write that landed meanwhile stops this
+      if (!bytes.equals(await fsp.readFile(file))) throw moveError('changed')
+      await fsp.unlink(file)
+    })
+  } catch (error) {
+    // A removal can say it failed and have removed the note all the same: then it is done. The
+    // copy is taken back — what this wrote, nothing else there — only where the note is seen to
+    // be there still, as it was copied; else it stays, as it may be the last one.
+    if (!copied || await kindOf(file) !== 'missing') {
+      if (await fsp.readFile(file).then((now) => bytes.equals(now), () => false)) {
+        for (const path of [note, old]) await persist(() => fsp.unlink(path)).catch(() => {})
+        await persist(() => fsp.rmdir(backup)).catch(() => {})
+      }
+      throw error
+    }
+  }
+  let { left } = index
+  if (index.after !== undefined) await replaceIndex(index).catch(() => { left = true })
+  return { backup, ...(left ? { left: true } : {}) }
+}
+
+/** A new folder in the home's DELETED_DIR, named by the time; `-2`, `-3`… for another that second. */
+async function deletedFolder() {
+  const root = join(dshHome(), DELETED_DIR)
+  await fsp.mkdir(root, { recursive: true, mode: 0o700 })
+  const stamp = stampNow()
+  for (let n = 1; ; n++) {
+    const folder = join(root, n === 1 ? stamp : `${stamp}-${n}`)
+    try {
+      await fsp.mkdir(folder, { mode: 0o700 }) // made here, not found: nothing in it is overwritten
+      return folder
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+  }
+}
+
+/**
+ * An index's entry as the protocol writes one: a list item that opens with its link, no word
+ * before it — a mark (`⭐`, `**`) or a checkbox may be (`[x]` with no target after it is one).
+ */
+const INDEX_ENTRY = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t][^\p{L}\p{N}[]*(?:\[[ xX]\](?!\()[^\p{L}\p{N}[]*)?\[(?![ xX]\](?!\())/u
+/** A link's target on one line: between angle brackets, where it may hold spaces, or up to a delimiter. */
+const LINK_TARGET = new RegExp(`\\]\\(\\s*(?:<([^>\\r\\n]{0,${POINTER_RUN}})>|([^)>\\s]*))`, 'g')
+
+/**
+ * The store's index without the lines that only point to the note at `file`, a real path in the
+ * store or its archive: `{ path, stat, before, after, left }` — `after` only where a line goes,
+ * `left` where the index may still point to the note. A line goes, what it says of the note
+ * with it, when it is an entry and every link on it is to this note: one that links to anything
+ * else, text that is no entry, and an entry with more of itself on the next line stay, for the
+ * user or the AI to put right. So does an index that is a link, not UTF-8, or past
+ * MAX_CHECKED_TEXT. The rest keeps its bytes.
+ */
+async function withoutPointers(store, file, archived) {
+  const path = await fileIn(store, store.indexName, false)
+  if (path === undefined) return { left: await kindOf(join(store.dir, store.indexName)) !== 'missing' }
+  const stat = await fsp.lstat(path)
+  if (stat.size > MAX_CHECKED_TEXT) return { left: true }
+  const before = await fsp.readFile(path)
+  const text = before.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(before)) return { left: true }
+  const name = basename(file)
+  /** Does the pointer lead to the note: by its name, or by one the disk takes for it? */
+  const leads = async (target) => {
+    const parts = target.replace(/\\/g, '/').split('/').filter((p) => p !== '.')
+    if (parts.length !== (archived ? 2 : 1) || fold(parts.at(-1)) !== fold(name)) return false
+    if (archived && parts[0].toLowerCase() !== ARCHIVE_DIR) return false
+    return (parts.at(-1) === name && (!archived || parts[0] === ARCHIVE_DIR)) ||
+      await sameEntry(join(store.dir, ...parts), file) === true
+  }
+  const lines = text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
+  const kept = []
+  let left = false
+  for (const [i, line] of lines.entries()) {
+    const targets = new Map() // each link's target once, and whether it leads to the note
+    for (const link of line.matchAll(LINK_TARGET)) {
+      const target = (link[1] ?? link[2]).replace(/[#?].*$/, '')
+      if (!targets.has(target)) targets.set(target, await leads(target))
+    }
+    const led = [...targets.values()]
+    if (led.includes(true)) {
+      const only = !led.includes(false) && !/\[\[|\]\[|:\/\//.test(line)
+      const indent = (s) => /^[ \t]*/.exec(s)[0].length
+      const next = lines[i + 1] ?? ''
+      const goesOn = next.trim() !== '' && indent(next) > indent(line)
+      if (INDEX_ENTRY.test(line) && only && !goesOn) continue
+      left = true
+    }
+    kept.push(line)
+  }
+  return { path, stat, before, left, ...(kept.length === lines.length ? {} : { after: kept.join('') }) }
+}
+
+/** The index written whole: beside it first, then renamed over it, while it still is as it was read. */
+async function replaceIndex({ path, stat, before, after }) {
+  const aside = `${path}.${moveId()}.tmp`
+  try {
+    await fsp.writeFile(aside, after, { flag: 'wx', mode: stat.mode })
+    await persist(async () => {
+      if (!before.equals(await fsp.readFile(path))) throw moveError('changed')
+      await fsp.rename(aside, path)
+    })
+  } catch (error) {
+    await fsp.unlink(aside).catch(() => {})
+    throw error
   }
 }
 
@@ -2451,7 +2657,7 @@ async function storeStatus(request, settings, config, desk) {
   })
 }
 
-/** A move asked for and not answered yet, in this process: a second is refused ('busy'). */
+/** A move or a deletion asked for and not done yet, in this process: a second is refused ('busy'). */
 let moveClaimed = false
 
 /**
@@ -2605,13 +2811,21 @@ async function copyInto(src, dst, depth, budget) {
       const bytes = await fsp.readFile(from)
       budget.bytes += bytes.length
       if (budget.bytes > MAX_MOVE_BYTES) throw moveError('tooBig')
-      await fsp.writeFile(to, bytes, { flag: 'wx' })
-      if (!bytes.equals(await fsp.readFile(to))) throw moveError('verify')
-      await fsp.utimes(to, stat.atime, stat.mtime).catch(() => {}) // dates kept, as a copy would
+      await writeChecked(to, bytes, stat)
     } else {
       throw moveError('special')
     }
   }
+}
+
+/**
+ * `bytes` written to a new file `to`, read back and compared, with the dates of `stat` as a copy
+ * has them; `flush` has them on the disk first, for a copy whose original goes next.
+ */
+async function writeChecked(to, bytes, stat, flush = false) {
+  await fsp.writeFile(to, bytes, { flag: 'wx', flush })
+  if (!bytes.equals(await fsp.readFile(to))) throw moveError('verify')
+  await fsp.utimes(to, stat.atime, stat.mtime).catch(() => {})
 }
 
 /**
@@ -2666,15 +2880,20 @@ async function switchTo(root, from, to) {
   })
 }
 
+/** Now, in local time, as a folder is named by it: `YYYYMMDD-HHMMSS`. */
+function stampNow() {
+  const d = new Date()
+  const two = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`
+}
+
 /**
  * Where the old place is kept: beside it, `<name>.backup-<YYYYMMDD-HHMMSS>` in local time, with
  * `-2`, `-3`… for another that second. A name of this plugin's own when the old place was the
  * default one (ownName), so that a move never takes it for an empty place to move to.
  */
 async function backupOf(place) {
-  const d = new Date()
-  const two = (n) => String(n).padStart(2, '0')
-  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`
+  const stamp = stampNow()
   for (let n = 1; ; n++) {
     const candidate = `${place}.backup-${stamp}${n === 1 ? '' : `-${n}`}`
     try {
@@ -2763,10 +2982,10 @@ async function persist(fn) {
   }
 }
 
-/** A move stopped for `code` (what the page says about it). */
+/** A move or a deletion stopped for `code` (what the page says about it). */
 const moveError = (code) => Object.assign(new Error(code), { moveCode: code })
 
-/** What the page is told of a failed move: this plugin's code, or the file system's. */
+/** What the page is told of a move or a deletion that failed: this plugin's code, or the file system's. */
 const problemOf = (error) => (error?.moveCode !== undefined
   ? { error: error.moveCode }
   : { error: 'failed', ...(typeof error?.code === 'string' ? { detail: error.code } : {}) })

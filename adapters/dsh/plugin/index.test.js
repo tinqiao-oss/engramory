@@ -2746,9 +2746,10 @@ test('settings routes: none without a web server, one exact route for both metho
   const headless = mount({})
   assert.ok(headless.guard) // a headless dsh mounts the cap as before
   const { routes } = webMount({})
-  // the memory page's route, the store's and its chooser's come with it, from the same row
+  // the memory page's routes, the store's and its chooser's come with it, from the same row
   assert.deepEqual(routes.map((r) => [r.path, r.methods.join(), r.requestBody]),
     [['/api/engramory/settings', 'GET,POST', 'buffered'], ['/api/engramory/memory', 'GET,POST', 'buffered'],
+      ['/api/engramory/memory/delete', 'POST', 'buffered'],
       ['/api/engramory/store', 'GET,POST', 'buffered'], ['/api/engramory/store/pick', 'POST', 'buffered']])
 })
 
@@ -2778,7 +2779,7 @@ test('settings POST on a row still set to social mode takes it out, and the memo
 })
 
 test('settings route: served by the bundle\'s own row, never by a second row of the package', () => {
-  assert.equal(webMount({}, { rowId: 'engramory' }).routes.length, 4) // settings, memory, store and its chooser
+  assert.equal(webMount({}, { rowId: 'engramory' }).routes.length, 5) // settings, memory and its deletions, store and its chooser
   // a second row would claim the same paths, or claim them first and have the page save it
   assert.equal(webMount({}, { rowId: 'engramory-2' }).routes.length, 0)
 })
@@ -3420,7 +3421,8 @@ test('memory GET: each workspace\'s project store, found as recall finds one, li
   assert.equal(body.stores.length, 1)
   const [s] = body.stores
   assert.deepEqual([s.id, s.kind, s.titles, s.dir], ['ws:w1', 'project', ['repo', 'src'], join(repo, '.engramory-memory')])
-  assert.deepEqual(s.notes, [{ name: 'a.md', type: 'project', bytes: Buffer.byteLength(noteOf('project')) }])
+  assert.deepEqual(s.notes, [{ name: 'a.md', type: 'project', created: '2026-10-30', updated: '2026-10-30',
+    bytes: Buffer.byteLength(noteOf('project')), modified: statSync(join(s.dir, 'a.md')).mtimeMs }])
   // no registry: the global store alone, as before
   assert.deepEqual((await withHomeAsync(home, () => memoryMount().call())).body.stores, [])
 })
@@ -3478,6 +3480,268 @@ test('memory GET: each note comes with its size, so the page can point out one p
   assert.deepEqual(s.notes.map((n) => [n.name, n.bytes]).sort(),
     [['a.md', Buffer.byteLength(noteOf('user'))], ['b.md', Buffer.byteLength(big)]])
   assert.ok(Buffer.byteLength(big) > 12 * 1024)
+})
+
+test('memory GET: each note comes with the days it says, and when its file last changed', async () => {
+  const { home, dir } = globalStore('mem-dates')
+  const put = (file, ...lines) => writeFileSync(join(dir, file), ['---', 'type: user', ...lines, '---', 'x', ''].join('\n'), 'utf8')
+  put('both.md', 'created: 2026-10-30', 'updated: 2026-12-01')
+  put('quoted.md', 'metadata:', '  created: "2026-02-28"', '  updated: 2026-03-01T10:00:00.000Z') // a host's nested block
+  put('none.md')
+  put('wrong.md', 'created: 2026-02-30', 'updated: yesterday') // no such day, no day
+  put('twice.md', 'created: 2026-01-01', 'created: 2026-01-02') // which of them?
+  writeFileSync(join(dir, 'open.md'), '---\ntype: user\ncreated: 2026-01-01\n', 'utf8') // never closed
+  utimesSync(join(dir, 'none.md'), new Date(1790000000000), new Date(1790000000000))
+  const { body } = await withHomeAsync(home, () => memoryMount().call())
+  const notes = Object.fromEntries(body.stores[0].notes.map((n) => [n.name, n]))
+  const days = (file) => [notes[file].created, notes[file].updated]
+  assert.deepEqual(days('both.md'), ['2026-10-30', '2026-12-01'])
+  assert.deepEqual(days('quoted.md'), ['2026-02-28', '2026-03-01'])
+  for (const file of ['none.md', 'wrong.md', 'twice.md', 'open.md']) assert.deepEqual(days(file), [undefined, undefined], file)
+  assert.equal(notes['none.md'].modified, 1790000000000)
+})
+
+// --- deleting a note (the delete route) ---
+
+const DELETED = '.engramory-memory.deleted'
+/** Delete through the route `m` mounted, under `home`; `dir` is the store's as the page lists it. */
+const deleting = (home, m) => (body) => withHomeAsync(home, async () => {
+  const route = m.routes.find((r) => r.path === '/api/engramory/memory/delete')
+  const response = await route.fetch(new Request(`http://127.0.0.1${route.path}`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) }))
+  return { status: response.status, body: await response.json() }
+})
+/** Swap functions of `node:fs/promises` for the length of `fn`. */
+async function withPromises(patch, fn) {
+  const native = Object.fromEntries(Object.keys(patch).map((key) => [key, fs.promises[key]]))
+  Object.assign(fs.promises, Object.fromEntries(Object.entries(patch).map(([key, make]) => [key, make(native[key])])))
+  syncBuiltinESMExports()
+  try {
+    return await fn()
+  } finally {
+    Object.assign(fs.promises, native)
+    syncBuiltinESMExports()
+  }
+}
+
+test('delete: the note goes to a folder of its own in the home, and its line out of the index, the rest byte for byte', async () => {
+  const index = '\uFEFF# 记忆\r\n\r\n- [a](a.md) — 第一条\r\n- [b](b.md) — 第二条\r\n* [a again](<./a.md> "t") · [why](a.md#why)\r\n1. [a](a.md)'
+  const { home, dir } = homeStore('del', { [INDEX]: index, 'a.md': noteOf('user'), 'b.md': noteOf('user') })
+  const m = storeMount(home)
+  const { status, body } = await deleting(home, m)({ store: 'user', dir, file: 'a.md' })
+  assert.equal(status, 200)
+  assert.deepEqual(Object.keys(body), ['ok', 'backup'])
+  assert.equal(dirname(body.backup), join(home, DELETED))
+  assert.match(basename(body.backup), /^\d{8}-\d{6}$/)
+  assert.deepEqual(treeOf(dir), { [INDEX]: '\uFEFF# 记忆\r\n\r\n- [b](b.md) — 第二条\r\n', 'b.md': noteOf('user') })
+  // what went can be put back: the note under its own name, and the index as it was
+  assert.deepEqual(treeOf(body.backup), { [INDEX]: index, 'a.md': noteOf('user') })
+  // gone from the listing, whose check-up finds nothing to put right
+  const listed = await withHomeAsync(home, () => memoryMount().call())
+  assert.deepEqual(listed.body.stores[0].notes.map((n) => n.name), ['b.md'])
+  assert.deepEqual([listed.body.stores[0].health.broken, listed.body.stores[0].health.unindexed], [[], []])
+  // asked again, there is no such note
+  assert.deepEqual(await deleting(home, m)({ store: 'user', dir, file: 'a.md' }), { status: 404, body: { ok: false, error: 'missing' } })
+})
+
+test('delete: a line that says more than the note stays, and the page is told', async () => {
+  const stay = ['- [a](a.md) · [b](b.md)', '- [a](a.md), see [[b]]', '- [a](a.md) from https://example.com/x',
+    '- [a](a.md)\n  more of the same entry', 'Read [a](a.md) first.', '[a](a.md) was closed. Keep b until 2028.',
+    '- [ ] Pay rent [receipt](a.md)', '- [x] 交房租 [收据](a.md)', '- 房租每月五号交，见 [a](a.md)', '| [a](a.md) | a table |', '- [a](a.md) and [it][ref]']
+  for (const line of stay) {
+    const index = `# Memory\n${line}\n`
+    const { home, dir } = homeStore('del-stay', { [INDEX]: `${index}- [a](a.md) — goes\n`, 'a.md': noteOf('user') })
+    const { body } = await deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' })
+    assert.deepEqual([body.ok, body.left], [true, true], line)
+    assert.deepEqual(treeOf(dir), { [INDEX]: index }, line)
+  }
+})
+
+test('delete: a mark or a checkbox before the link is no word; a name with spaces is read whole', async () => {
+  const going = ['- ⭐ [a](<trip notes.md>) — 行程', '- **[a](<trip notes.md>)**', '- [ ] [a](<trip notes.md>)', '- [x](<./trip notes.md#why>)']
+  const index = ['- [other](<trip notes.md copy.md>)', '- [x](x.md)', ''].join('\n')
+  const { home, dir } = homeStore('del-names', { [INDEX]: `${going.join('\n')}\n${index}`, 'trip notes.md': 'trip',
+    'trip notes.md copy.md': 'other', 'x.md': 'x' })
+  const ask = deleting(home, storeMount(home))
+  const { body } = await ask({ store: 'user', dir, file: 'trip notes.md' })
+  assert.deepEqual([body.ok, body.left], [true, undefined])
+  assert.deepEqual(treeOf(dir), { [INDEX]: index, 'trip notes.md copy.md': 'other', 'x.md': 'x' })
+  assert.equal((await ask({ store: 'user', dir, file: 'x.md' })).body.left, undefined)
+  assert.equal(treeOf(dir)[INDEX], '- [other](<trip notes.md copy.md>)\n')
+})
+
+test('delete: an archived note, and not the note of its name beside the archive', async () => {
+  const { home, dir } = homeStore('del-archive', { [INDEX]: '- [x](x.md)\n- [old x](archive/x.md)\n',
+    'x.md': noteOf('user'), 'archive/x.md': noteOf('moment') })
+  const { body } = await deleting(home, storeMount(home))({ store: 'user', dir, file: 'x.md', archive: true })
+  assert.equal(body.ok, true)
+  assert.deepEqual(treeOf(dir), { [INDEX]: '- [x](x.md)\n', 'x.md': noteOf('user') })
+  assert.equal(treeOf(body.backup)['x.md'], noteOf('moment'))
+  // an old index in the archive, of the index's own name: both are kept
+  const old = homeStore('del-archive-index', { [INDEX]: '- [old](archive/MEMORY.md)\n', 'archive/MEMORY.md': '# old' })
+  const reply = await deleting(old.home, storeMount(old.home))({ store: 'user', dir: old.dir, file: INDEX, archive: true })
+  assert.deepEqual(treeOf(reply.body.backup), { [INDEX]: '# old', [`index-${INDEX}`]: '- [old](archive/MEMORY.md)\n' })
+  assert.deepEqual(treeOf(old.dir), { [INDEX]: '' })
+})
+
+test('delete: a note no index names, and one in a store with no index, go as well', async () => {
+  for (const files of [{ [INDEX]: '# Memory\n', 'a.md': 'x' }, { 'a.md': 'x' }]) {
+    const { home, dir } = homeStore('del-unindexed', files)
+    const { body } = await deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' })
+    assert.deepEqual([body.ok, body.left], [true, undefined])
+    assert.equal(fs.existsSync(join(dir, 'a.md')), false)
+    assert.deepEqual(treeOf(body.backup), { 'a.md': 'x' }) // an index not touched is not copied
+  }
+})
+
+test('delete: a project\'s note is kept in the home, not in the project', async () => {
+  const home = scratch('del-project-home')
+  const repo = scratch('del-project')
+  const dir = join(repo, '.engramory-memory')
+  mkdirSync(join(repo, '.git'))
+  mkdirSync(dir)
+  writeFileSync(join(dir, INDEX), '- [a](a.md)\n', 'utf8')
+  writeFileSync(join(dir, 'a.md'), noteOf('project'), 'utf8')
+  const m = storeMount(home)
+  m.mountLate('workspaceRegistry', { list: () => [{ id: 'w1', path: repo }] })
+  const { body } = await deleting(home, m)({ store: 'ws:w1', dir, file: 'a.md' })
+  assert.equal(dirname(body.backup), join(home, DELETED))
+  assert.deepEqual(readdirSync(repo).sort(), ['.engramory-memory', '.git'])
+  assert.deepEqual(treeOf(dir), { [INDEX]: '' })
+})
+
+test('delete: nothing but a listed note of the store the page showed', async (t) => {
+  const { home, dir } = homeStore('del-refused')
+  writeFileSync(join(home, 'outside.md'), 'outside', 'utf8')
+  mkdirSync(join(dir, 'folder.md'))
+  const before = treeOf(home)
+  const ask = deleting(home, storeMount(home))
+  const missing = { status: 404, body: { ok: false, error: 'missing' } }
+  for (const file of [INDEX, '../outside.md', '..\\outside.md', join(home, 'outside.md'), 'folder.md', 'gone.md', 'a.md:x', '']) {
+    assert.deepEqual(await ask({ store: 'user', dir, file }), missing, file)
+  }
+  if (caselessAt(scratch('del-case'))) assert.deepEqual(await ask({ store: 'user', dir, file: 'memory.MD' }), missing)
+  assert.deepEqual(await ask({ store: 'ws:none', dir, file: 'a.md' }), missing)
+  // the id leads to another folder than the one the page showed: that note was not the one confirmed
+  assert.deepEqual(await ask({ store: 'user', dir: join(home, 'elsewhere'), file: 'a.md' }), { status: 409, body: { ok: false, error: 'changed' } })
+  for (const [body, field] of [['not json', 'body'], [[], 'body'], [{ dir, file: 'a.md' }, 'store'], [{ store: 'user', file: 'a.md' }, 'dir'],
+    [{ store: 'user', dir }, 'file'], [{ store: 'user', dir, file: 'a.md', archive: 1 }, 'archive']]) {
+    assert.deepEqual(await ask(body), { status: 400, body: { ok: false, error: 'invalid', field } })
+  }
+  assert.deepEqual(treeOf(home), before)
+  try {
+    symlinkSync(join(home, 'outside.md'), join(dir, 'link.md'))
+  } catch {
+    return t.diagnostic('no file links here: that part not run')
+  }
+  assert.deepEqual(await ask({ store: 'user', dir, file: 'link.md' }), missing)
+  // an index that is a link: the file it leads to is the index, whatever its name
+  renameSync(join(dir, INDEX), join(dir, 'index.md'))
+  symlinkSync(join(dir, 'index.md'), join(dir, INDEX))
+  assert.deepEqual(await ask({ store: 'user', dir, file: 'index.md' }), missing)
+})
+
+test('delete: a note that cannot be removed, or changes meanwhile, leaves the store as it was and no copy', async () => {
+  const denied = (code) => Object.assign(new Error(code), { code })
+  const { home, dir } = homeStore('del-held')
+  const before = treeOf(dir)
+  const ask = () => deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' })
+  const held = await withPromises({ unlink: (native) => async (p) => {
+    if (String(p).endsWith(join('.engramory-memory', 'a.md'))) throw denied('EIO')
+    return native(p)
+  } }, ask)
+  assert.deepEqual(held, { status: 500, body: { ok: false, error: 'failed', detail: 'EIO' } })
+  let reads = 0
+  const changed = await withPromises({ readFile: (native) => async (p, ...rest) => {
+    const bytes = await native(p, ...rest)
+    return String(p).endsWith(join('.engramory-memory', 'a.md')) && ++reads === 2 ? Buffer.concat([bytes, Buffer.from('more')]) : bytes
+  } }, ask)
+  assert.deepEqual(changed, { status: 409, body: { ok: false, error: 'changed' } })
+  // no copy to be had: the note stays
+  const full = await withPromises({ writeFile: () => async () => { throw denied('ENOSPC') } }, ask)
+  assert.deepEqual(full, { status: 500, body: { ok: false, error: 'failed', detail: 'ENOSPC' } })
+  assert.deepEqual(treeOf(dir), before)
+  assert.deepEqual(readdirSync(join(home, DELETED)), [])
+})
+
+test('delete: a removal that says it failed but did not is done, and the copy stays', async () => {
+  for (const code of ['EBUSY', 'EIO']) { // Windows tries the first again, and finds nothing there
+    const { home, dir } = homeStore('del-said-failed')
+    const { body } = await withPromises({ unlink: (native) => async (p) => {
+      await native(p)
+      if (String(p).endsWith(join('.engramory-memory', 'a.md'))) throw Object.assign(new Error(code), { code })
+    } }, () => deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' }))
+    assert.equal(body.ok, true, code)
+    assert.equal(treeOf(body.backup)['a.md'], noteOf('user'), code)
+    assert.equal(treeOf(dir)[INDEX], '', code)
+  }
+})
+
+test('delete: where the note cannot be seen to be there still, the copy stays; nothing else beside it goes', async () => {
+  const { home, dir } = homeStore('del-unsure')
+  const isNote = (p) => String(p).endsWith(join('.engramory-memory', 'a.md'))
+  let tried = false
+  // the drive drops out at the removal: neither reading nor looking says what is there
+  const gone = (native) => async (p, ...rest) => {
+    if (isNote(p) && tried) throw Object.assign(new Error('EIO'), { code: 'EIO' })
+    return native(p, ...rest)
+  }
+  const reply = await withPromises({ readFile: gone, lstat: gone, unlink: (native) => async (p) => {
+    if (isNote(p)) {
+      tried = true
+      throw Object.assign(new Error('EIO'), { code: 'EIO' })
+    }
+    return native(p)
+  } }, () => deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' }))
+  assert.deepEqual(reply, { status: 500, body: { ok: false, error: 'failed', detail: 'EIO' } })
+  const [folder] = readdirSync(join(home, DELETED))
+  assert.equal(treeOf(join(home, DELETED, folder))['a.md'], noteOf('user'))
+  // and where the copy is taken back, a file another program put beside it is not
+  const other = homeStore('del-beside')
+  await withPromises({ unlink: (native) => async (p) => {
+    if (!isNote(p)) return native(p)
+    writeFileSync(join(other.home, DELETED, readdirSync(join(other.home, DELETED))[0], 'synced.md'), 'synced', 'utf8')
+    throw Object.assign(new Error('EIO'), { code: 'EIO' })
+  } }, () => deleting(other.home, storeMount(other.home))({ store: 'user', dir: other.dir, file: 'a.md' }))
+  assert.deepEqual(Object.values(treeOf(join(other.home, DELETED))), ['synced'])
+  assert.equal(treeOf(other.dir)['a.md'], noteOf('user'))
+})
+
+test('delete: an index that cannot be rewritten, or not safely, stays whole, and the page is told', async () => {
+  const { home, dir } = homeStore('del-index')
+  const index = treeOf(dir)[INDEX]
+  const { body } = await withPromises({ rename: () => async () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }) } },
+    () => deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' }))
+  assert.deepEqual([body.ok, body.left], [true, true])
+  assert.deepEqual(readdirSync(dir).sort(), [INDEX, 'archive'].sort(), 'no half-written index left beside it')
+  assert.equal(treeOf(dir)[INDEX], index)
+  // not UTF-8: rewriting it as text would change its other bytes
+  const odd = homeStore('del-gbk')
+  const gbk = Buffer.concat([Buffer.from('- [a](a.md) '), Buffer.from([0xbc, 0xc7, 0xd2, 0xe4, 0x0a])])
+  writeFileSync(join(odd.dir, INDEX), gbk)
+  const reply = await deleting(odd.home, storeMount(odd.home))({ store: 'user', dir: odd.dir, file: 'a.md' })
+  assert.deepEqual([reply.body.ok, reply.body.left], [true, true])
+  assert.deepEqual(fs.readFileSync(join(odd.dir, INDEX)), gbk)
+})
+
+test('delete: one at a time, and none while the store is moved; two that second keep two folders', async () => {
+  const { home, dir } = homeStore('del-busy', { [INDEX]: '# Memory\n', 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' })
+  const m = storeMount(home)
+  const ask = deleting(home, m)
+  const busy = { status: 409, body: { ok: false, error: 'busy' } }
+  const replies = await Promise.all(['a.md', 'b.md'].map((file) => ask({ store: 'user', dir, file })))
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409])
+  const left = replies[0].status === 200 ? 'b.md' : 'a.md'
+  assert.equal((await ask({ store: 'user', dir, file: left })).status, 200)
+  assert.equal(readdirSync(join(home, DELETED)).length, 2)
+  const to = join(scratch('del-busy-to'), 'vault')
+  const moved = await duringMove(m, to, async () => assert.deepEqual(await ask({ store: 'user', dir, file: 'c.md' }), busy))
+  assert.equal(moved.body.ok, true)
+  // the page still shows the old place: asked from there, nothing goes; from the new one it does
+  assert.equal((await ask({ store: 'user', dir, file: 'c.md' })).body.error, 'changed')
+  assert.equal((await ask({ store: 'user', dir: to, file: 'c.md' })).status, 200)
+  // and the store is not moved into where deleted notes are kept
+  assert.equal((await m.move(join(home, DELETED))).status, 400)
 })
 
 test('memory GET: a store that cannot be read is left out and counted; one not there yet is neither', async () => {
