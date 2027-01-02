@@ -510,7 +510,7 @@ export function apply(ctx, config = {}) {
     if (rowId !== undefined && rowId !== SETTINGS_ROW) return
     if (typeof inner.connection?.fetch?.register !== 'function') return
     for (const route of [...settingsRoutes(inner, config, fiber), memoryRoute(settings, desk),
-      deleteRoute(settings, desk), storeRoute(settings, config, desk), pickRoute(desk)]) {
+      deleteRoute(settings, desk), deletedRoute(settings, desk), storeRoute(settings, config, desk), pickRoute(desk)]) {
       // A row of the same id in a nested include claims the path first: then this one
       // serves no page, rather than failing to mount.
       inner.effect(() => {
@@ -737,9 +737,11 @@ const TIMED_OUT = Symbol('timed out')
 /**
  * The memory page's listing route. GET lists the stores recall can use, by name only: where each
  * is, its index's size against the cap, its notes' names with their types, sizes and dates, its
- * archive's names, and its check-up (checkUp) — and how many stores could not be read. POST `{ store, file?, archive? }` opens a note or the index in the desktop's own
- * app (an index not named `.md`, in the file manager) — or, with no `file`, shows the store's index in the file manager — through dsh's
- * session controller, which checks the path once more. The page never sends a path: a store
+ * archive's names, and its check-up (checkUp) — how many stores could not be read, and the
+ * deleted notes still kept (deletedNotes). POST `{ store, file?, archive? }` opens a note or the
+ * index in the desktop's own app (an index not named `.md`, in the file manager) — or, with no
+ * `file`, shows the store's index in the file manager — and `{ deleted }` opens a deleted note's
+ * copy, through dsh's session controller, which checks the path once more. The page never sends a path: a store
  * is the id the listing gave it, a file a name in that store's directory, and both are found
  * again before anything opens. Nothing is written (deleting a note is deleteRoute's), and no
  * note's text reaches the page.
@@ -776,10 +778,11 @@ function memoryRoute(settings, desk) {
       return json(400, { ok: false, error: 'invalid', field: 'body' })
     }
     const field = body === null || typeof body !== 'object' ? 'body'
-      : typeof body.store !== 'string' ? 'store'
-        : body.file !== undefined && typeof body.file !== 'string' ? 'file'
-          : body.archive !== undefined && typeof body.archive !== 'boolean' ? 'archive'
-            : undefined
+      : typeof body.deleted === 'string' ? undefined
+        : typeof body.store !== 'string' ? 'store'
+          : body.file !== undefined && typeof body.file !== 'string' ? 'file'
+            : body.archive !== undefined && typeof body.archive !== 'boolean' ? 'archive'
+              : undefined
     if (field !== undefined) return json(400, { ok: false, error: 'invalid', field })
     const openPath = openerOf(desk)
     if (openPath === undefined) return json(409, { ok: false, error: 'unavailable' })
@@ -931,6 +934,7 @@ async function listStores(settings, registry) {
     cap: { maxLines: settings.maxLines, maxBytes: settings.maxBytes },
     more,
     ...(failed.size === 0 ? {} : { unreadable: failed.size }),
+    ...await deletedNotes().catch(() => ({})), // not to be read: the rest is listed all the same
     ...(pinned === undefined ? {} : { pinned }),
     ...(location === undefined ? {} : { location }),
     ...(!globalAbsent ? {} : state.moved ? { global: 'unavailable', globalDir: state.store } : { global: 'absent' }),
@@ -1430,7 +1434,7 @@ async function indexSize(path, settings) {
  * FIFO or a device — opened in its default app (`{ path }`). With no `file`, the store's
  * index, shown in the file manager (`{ path, action: 'reveal' }`): Explorer and Finder
  * select it in its folder, Linux opens its folder. A store with no index has no folder
- * to show, as Linux would show the folder above it.
+ * to show, as Linux would show the folder above it. With `deleted`, the copy of that deletion.
  *
  * The real path is checked once more just before dsh's opener, which resolves it again
  * itself: its directory is still the store's (or the store's archive) as found a moment
@@ -1439,6 +1443,11 @@ async function indexSize(path, settings) {
  * desktop finally opens, as with dsh's own opener for any workspace file.
  */
 async function targetOf(settings, registry, body) {
+  if (body.deleted !== undefined) {
+    const kept = await deletedNote(body.deleted).catch(() => undefined)
+    const path = kept && join(kept.folder, kept.record.file)
+    return path !== undefined && await kindOf(path) === 'file' ? { path } : undefined
+  }
   const candidate = candidatesOf(settings, registry).list.find((c) => c.id === body.store)
   if (candidate === undefined) return undefined
   try {
@@ -1496,8 +1505,7 @@ const DELETED_DIR = `${STORE_DIR}.deleted`
  * page listed, and answers `{ ok, backup, left? }` (deleteNote). `dir` is the store's directory
  * as the page shows it, only compared: an id may name another store by now (a store moved, a
  * workspace's main directory changed), and the note of that name there is not the one the user
- * confirmed. One at a time, and none while the global store is moved. Only the owner reaches
- * it, as the listing; no tool of the AI's does.
+ * confirmed. Only the owner reaches it, as the listing; no tool of the AI's does.
  */
 function deleteRoute(settings, desk) {
   const remove = async (request) => {
@@ -1511,30 +1519,37 @@ function deleteRoute(settings, desk) {
       : ['store', 'dir', 'file'].find((key) => typeof body[key] !== 'string') ??
         (body.archive !== undefined && typeof body.archive !== 'boolean' ? 'archive' : undefined)
     if (field !== undefined) return json(400, { ok: false, error: 'invalid', field })
-    if (moveClaimed) return json(409, { ok: false, error: 'busy' })
-    moveClaimed = true
-    // a deletion stuck on a drive that never answers keeps the claim until it settles: the page
-    // is told it does not know how that ended
-    const work = deleteNote(settings, desk.workspaceRegistry, body)
-      .then((done) => json(200, { ok: true, ...done }), (error) => {
-        const problem = problemOf(error)
-        return json({ missing: 404, changed: 409 }[problem.error] ?? 500, { ok: false, ...problem })
-      })
-      .finally(() => { moveClaimed = false })
-    const answer = await deadline(work, LIST_MS)
-    return answer === TIMED_OUT ? json(503, { ok: false, error: 'timeout' }) : answer
+    return oneChange(() => deleteNote(settings, desk.workspaceRegistry, body))
   }
   return { path: DELETE_ROUTE, methods: ['POST'], requestBody: 'buffered', fetch: remove }
 }
 
+/** A change to notes the page asked for, and its answer: one at a time, none while the store is moved. */
+async function oneChange(change) {
+  if (moveClaimed) return json(409, { ok: false, error: 'busy' })
+  moveClaimed = true
+  // one stuck on a drive that never answers keeps the claim until it settles: the page is told
+  // it does not know how that ended
+  const work = change()
+    .then((done) => json(200, { ok: true, ...done }), (error) => {
+      const problem = problemOf(error)
+      return json({ missing: 404, changed: 409, exists: 409, noStore: 409 }[problem.error] ?? 500, { ok: false, ...problem })
+    })
+    .finally(() => { moveClaimed = false })
+  const answer = await deadline(work, LIST_MS)
+  return answer === TIMED_OUT ? json(503, { ok: false, error: 'timeout' }) : answer
+}
+
 /**
  * Delete a note: copied first, read back and compared, into a folder of its own in the home's
- * DELETED_DIR; then removed from the store; then the index's lines that only point to it are
- * taken out (withoutPointers), the whole index as it was being kept beside the note's copy.
- * Nothing is removed before its copy is checked, and one that cannot be removed (something
- * holds it open) leaves the store as it was. Once the note is gone, an index that could not be
- * rewritten stays as it is and is reported (`left`): the check-up names the pointer then.
- * What is kept is the user's to delete; the plugin never looks in there again.
+ * DELETED_DIR, with a record of where it was and of the lines its index is to lose (RECORD);
+ * then removed from the store; then those lines, which only point to it, are taken out
+ * (withoutPointers). The rest of the index is not copied: what it says of other notes would
+ * outlive them there. Nothing is removed before its copy is checked, and one that cannot be
+ * removed (something holds it open) leaves the store as it was. Once the note is gone, an index
+ * that could not be rewritten stays as it is and is reported (`left`): the check-up names the
+ * pointer then.
+ * What is kept stays until the user restores it (restoreNote) or deletes it for good (emptyDeleted).
  */
 async function deleteNote(settings, registry, body) {
   const candidate = candidatesOf(settings, registry).list.find((c) => c.id === body.store)
@@ -1553,12 +1568,11 @@ async function deleteNote(settings, registry, body) {
   const bytes = await fsp.readFile(file)
   const backup = await deletedFolder()
   const note = join(backup, basename(file))
-  // an archived note may be an old index, of the index's own name
-  const old = join(backup, fold(basename(file)) === fold(store.indexName) ? `index-${store.indexName}` : store.indexName)
+  const record = join(backup, RECORD)
   let copied = false
   try {
     await writeChecked(note, bytes, stat, true)
-    if (index.after !== undefined) await writeChecked(old, index.before, index.stat, true)
+    await writeChecked(record, recordFor(store, basename(file), archived, index.removed), stat, true)
     copied = true
     await persist(async () => {
       // what goes is what was copied: a write that landed meanwhile stops this
@@ -1571,7 +1585,7 @@ async function deleteNote(settings, registry, body) {
     // be there still, as it was copied; else it stays, as it may be the last one.
     if (!copied || await kindOf(file) !== 'missing') {
       if (await fsp.readFile(file).then((now) => bytes.equals(now), () => false)) {
-        for (const path of [note, old]) await persist(() => fsp.unlink(path)).catch(() => {})
+        for (const path of [note, record]) await persist(() => fsp.unlink(path)).catch(() => {})
         await persist(() => fsp.rmdir(backup)).catch(() => {})
       }
       throw error
@@ -1582,11 +1596,168 @@ async function deleteNote(settings, registry, body) {
   return { backup, ...(left ? { left: true } : {}) }
 }
 
-/** A new folder in the home's DELETED_DIR, named by the time; `-2`, `-3`… for another that second. */
+/** What a deletion keeps beside the note, in its folder: no note's name, so never the note's. */
+const RECORD = 'deleted.json'
+/** A deletion's folder, by its time (deletedFolder); how many the page lists, the latest. */
+const DELETED_ID = /^\d{8}-\d{6}-\d{3}(?:-\d{1,6})?$/
+const MAX_DELETED = 500
+/** How many lines of an index a deletion remembers: a note has one, or a few. */
+const MAX_PUT_BACK = 20
+
+/**
+ * A deletion's record: the note's name, the store it was in — its kind and its directory, as
+ * the global store may have moved by the time it is put back — and the lines its index lost
+ * (MAX_PUT_BACK of them), left out where they make it a file readHomeJson would not read.
+ */
+function recordFor(store, file, archived, lines) {
+  const record = { version: 1, file, kind: store.kind, dir: store.dir, ...(archived ? { archive: true } : {}) }
+  const text = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  const whole = text({ ...record, ...(lines === undefined ? {} : { lines: lines.slice(0, MAX_PUT_BACK) }) })
+  return whole.length > MAX_HOME_FILE_BYTES ? text(record) : whole
+}
+
+/** The deletion the page names by its folder, `{ folder, record }`; throws `missing` for none. */
+async function deletedNote(id) {
+  if (!DELETED_ID.test(id)) throw moveError('missing')
+  const folder = join(dshHome(), DELETED_DIR, id)
+  if (await kindOf(folder) !== 'dir') throw moveError('missing')
+  const record = await readHomeJson(folder, RECORD)
+  if (!isObject(record) || record.version !== 1 || typeof record.dir !== 'string' ||
+    typeof record.file !== 'string' || !NOTE_NAME.test(record.file)) throw moveError('missing')
+  return { folder, record }
+}
+
+/** The deleted notes still kept, latest first, if any: `{ deleted: [{ id, file, dir, archive? }], deletedMore? }`. */
+async function deletedNotes() {
+  const ids = (await fsp.readdir(join(dshHome(), DELETED_DIR))).filter((name) => DELETED_ID.test(name)).sort().reverse()
+  const deleted = []
+  for (const id of ids.slice(0, MAX_DELETED)) {
+    try {
+      const { file, dir, archive } = (await deletedNote(id)).record
+      deleted.push({ id, file, dir, ...(archive === true ? { archive } : {}) })
+    } catch {
+      // no record: a deletion that did not get as far as removing its note
+    }
+  }
+  return deleted.length === 0 ? {} : { deleted, ...(ids.length > MAX_DELETED ? { deletedMore: true } : {}) }
+}
+
+/** The route of the page's list of deleted notes, beside the others. */
+const DELETED_ROUTE = '/api/engramory/memory/deleted'
+
+/**
+ * POST `{ action: 'restore', id }` puts a deleted note back (restoreNote); `{ action: 'empty',
+ * ids }` deletes for good the copies the page listed, and no other (emptyDeleted). Both answer
+ * `{ ok, left? }`. Only the owner reaches it.
+ */
+function deletedRoute(settings, desk) {
+  const act = async (request) => {
+    let body
+    try {
+      body = await request.json()
+    } catch {
+      return json(400, { ok: false, error: 'invalid', field: 'body' })
+    }
+    const field = !isObject(body) ? 'body'
+      : body.action === 'restore' ? (typeof body.id === 'string' ? undefined : 'id')
+        : body.action !== 'empty' ? 'action'
+          : Array.isArray(body.ids) && body.ids.length <= MAX_DELETED && body.ids.every((id) => typeof id === 'string') ? undefined
+            : 'ids'
+    if (field !== undefined) return json(400, { ok: false, error: 'invalid', field })
+    return oneChange(() => (body.action === 'empty' ? emptyDeleted(body.ids)
+      : restoreNote(settings, desk.workspaceRegistry, body.id)))
+  }
+  return { path: DELETED_ROUTE, methods: ['POST'], requestBody: 'buffered', fetch: act }
+}
+
+/**
+ * Put a deleted note back in its store, where nothing has its name by now, its lines back in
+ * the index (`left` where they could not be), and its copy away once it is there. The store is
+ * the one of the record's directory — the global one, wherever it is now.
+ */
+async function restoreNote(settings, registry, id) {
+  const { folder, record } = await deletedNote(id)
+  const from = join(folder, record.file)
+  if (await kindOf(from) !== 'file') throw moveError('missing')
+  let store
+  for (const candidate of candidatesOf(settings, registry).list) {
+    const found = await locate(candidate, settings).catch(() => undefined)
+    if (found === undefined || !(found.dir === record.dir || (found.kind === 'user' && record.kind === 'user'))) continue
+    store = found
+    break
+  }
+  if (store === undefined) throw moveError('noStore')
+  const dir = record.archive === true ? join(store.real, ARCHIVE_DIR) : store.real
+  if (record.archive === true) {
+    if (await kindOf(dir) === 'missing') await fsp.mkdir(dir)
+    if (!(await plainDirectory(dir))) throw moveError('noStore')
+  } else if (fold(record.file) === fold(store.indexName)) {
+    throw moveError('exists') // the index's name, since a setting changed it
+  }
+  const to = join(dir, record.file)
+  if (await kindOf(to) !== 'missing') throw moveError('exists')
+  const stat = await fsp.lstat(from)
+  if (stat.size > MAX_MOVE_BYTES) throw moveError('tooBig')
+  const bytes = await fsp.readFile(from)
+  try {
+    await writeChecked(to, bytes, stat, true)
+  } catch (error) {
+    if (error?.code === 'EEXIST') throw moveError('exists') // written there this moment, not by this
+    // the part that was written goes, not a file that came in its place
+    await persist(async () => {
+      const now = await fsp.readFile(to)
+      if (bytes.subarray(0, now.length).equals(now)) await fsp.unlink(to)
+    }).catch(() => {})
+    throw error
+  }
+  const lines = (Array.isArray(record.lines) ? record.lines : []).filter((l) => isObject(l) &&
+    typeof l.text === 'string' && !/[\r\n]/.test(l.text) && Array.isArray(l.after))
+  const put = lines.length === 0 || await withPointers(store, lines).catch(() => false)
+  // the index took its time, and something else may have moved the note away or changed it
+  const now = await fsp.readFile(to).catch(() => undefined)
+  if (now === undefined) throw moveError('verify')
+  if (bytes.equals(now)) await purgeNote(id).catch(() => {}) // one that stays is listed still
+  return put ? {} : { left: true }
+}
+
+/** Delete those copies for good; `left` where some could not be, and why where none could. */
+async function emptyDeleted(ids) {
+  let failed
+  let gone = 0
+  for (const id of ids) {
+    try {
+      await purgeNote(id)
+      gone++
+    } catch (error) {
+      if (error?.moveCode === 'missing') gone++ // not there any more: restored or emptied elsewhere
+      else failed ??= error
+    }
+  }
+  if (failed !== undefined && gone === 0) throw failed
+  return failed === undefined ? {} : { left: true }
+}
+
+/**
+ * Delete a deletion's copy for good: the note, then the record, so that one cut short is still
+ * listed; then its folder, which stays where something else was put in it.
+ */
+async function purgeNote(id) {
+  const { folder, record } = await deletedNote(id)
+  for (const name of [record.file, RECORD]) {
+    await persist(() => fsp.unlink(join(folder, name))).catch((error) => { if (!absent(error)) throw error })
+  }
+  await persist(() => fsp.rmdir(folder)).catch(() => {})
+}
+
+/**
+ * A new folder in the home's DELETED_DIR, named by the time to the millisecond, `-2`, `-3`… for
+ * another then: a page opened before one was emptied or restored holds no later one's name.
+ */
 async function deletedFolder() {
   const root = join(dshHome(), DELETED_DIR)
   await fsp.mkdir(root, { recursive: true, mode: 0o700 })
-  const stamp = stampNow()
+  const now = new Date()
+  const stamp = `${stampNow(now)}-${String(now.getMilliseconds()).padStart(3, '0')}`
   for (let n = 1; ; n++) {
     const folder = join(root, n === 1 ? stamp : `${stamp}-${n}`)
     try {
@@ -1608,21 +1779,18 @@ const LINK_TARGET = new RegExp(`\\]\\(\\s*(?:<([^>\\r\\n]{0,${POINTER_RUN}})>|([
 
 /**
  * The store's index without the lines that only point to the note at `file`, a real path in the
- * store or its archive: `{ path, stat, before, after, left }` — `after` only where a line goes,
- * `left` where the index may still point to the note. A line goes, what it says of the note
- * with it, when it is an entry and every link on it is to this note: one that links to anything
- * else, text that is no entry, and an entry with more of itself on the next line stay, for the
- * user or the AI to put right. So does an index that is a link, not UTF-8, or past
- * MAX_CHECKED_TEXT. The rest keeps its bytes.
+ * store or its archive: `{ path, stat, before, after, removed, left }` — `after`, and the lines
+ * `removed` with what each stood under (withPointers), only where a line goes, `left` where the
+ * index may still point to the note. A line goes, what it says of the note with it, when it is
+ * an entry and every link on it is to this note: one that links to anything else, text that is
+ * no entry, and an entry with more of itself on the next line stay, for the user or the AI to
+ * put right. So does an index that is a link, not UTF-8, or past MAX_CHECKED_TEXT. The rest
+ * keeps its bytes.
  */
 async function withoutPointers(store, file, archived) {
-  const path = await fileIn(store, store.indexName, false)
-  if (path === undefined) return { left: await kindOf(join(store.dir, store.indexName)) !== 'missing' }
-  const stat = await fsp.lstat(path)
-  if (stat.size > MAX_CHECKED_TEXT) return { left: true }
-  const before = await fsp.readFile(path)
-  const text = before.toString('utf8')
-  if (!Buffer.from(text, 'utf8').equals(before)) return { left: true }
+  const index = await indexLines(store)
+  if (index === undefined) return { left: await kindOf(join(store.dir, store.indexName)) !== 'missing' }
+  const { lines, ...was } = index
   const name = basename(file)
   /** Does the pointer lead to the note: by its name, or by one the disk takes for it? */
   const leads = async (target) => {
@@ -1632,10 +1800,15 @@ async function withoutPointers(store, file, archived) {
     return (parts.at(-1) === name && (!archived || parts[0] === ARCHIVE_DIR)) ||
       await sameEntry(join(store.dir, ...parts), file) === true
   }
-  const lines = text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
   const kept = []
+  const removed = []
   let left = false
+  let above // the line over this one, blank ones aside, and the heading it is under
+  let heading
   for (const [i, line] of lines.entries()) {
+    const after = [above, heading].filter((l) => l !== undefined)
+    if (line.trim() !== '') above = bare(line)
+    if (/^#{1,6}[ \t]/.test(line)) heading = above
     const targets = new Map() // each link's target once, and whether it leads to the note
     for (const link of line.matchAll(LINK_TARGET)) {
       const target = (link[1] ?? link[2]).replace(/[#?].*$/, '')
@@ -1647,12 +1820,58 @@ async function withoutPointers(store, file, archived) {
       const indent = (s) => /^[ \t]*/.exec(s)[0].length
       const next = lines[i + 1] ?? ''
       const goesOn = next.trim() !== '' && indent(next) > indent(line)
-      if (INDEX_ENTRY.test(line) && only && !goesOn) continue
+      if (INDEX_ENTRY.test(line) && only && !goesOn) {
+        removed.push({ text: bare(line), after: after.map(markOf) })
+        continue
+      }
       left = true
     }
     kept.push(line)
   }
-  return { path, stat, before, left, ...(kept.length === lines.length ? {} : { after: kept.join('') }) }
+  return { ...was, left, ...(removed.length === 0 ? {} : { after: kept.join(''), removed }) }
+}
+
+/**
+ * The store's index to be rewritten: `{ path, stat, before, lines }`, each line with its end.
+ * Undefined for none, and for one left alone: a link, not UTF-8, or past MAX_CHECKED_TEXT.
+ */
+async function indexLines(store) {
+  const path = await fileIn(store, store.indexName, false)
+  if (path === undefined) return undefined
+  const stat = await fsp.lstat(path)
+  if (stat.size > MAX_CHECKED_TEXT) return undefined
+  const before = await fsp.readFile(path)
+  const text = before.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(before)) return undefined
+  return { path, stat, before, lines: text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? [] }
+}
+/** A line without its end. */
+const bare = (line) => line.replace(/[\r\n]+$/, '')
+/** A line to be found again by, but not read: it may be another note's, emptied since. */
+const markOf = (line) => createHash('sha256').update(line).digest('hex')
+
+/**
+ * Put the lines a deletion took out back into the store's index, each after the line it stood
+ * under, or its heading (markOf), where the index has that once; else at the end. One that is
+ * there is not put in twice. False where the index is one left alone (indexLines).
+ */
+async function withPointers(store, removed) {
+  const index = await indexLines(store)
+  if (index === undefined) return false
+  const { lines, ...was } = index
+  const end = lines.some((l) => l.endsWith('\r\n')) ? '\r\n' : '\n'
+  const count = lines.length
+  const marks = lines.map((l) => markOf(bare(l)))
+  for (const { text, after } of removed) {
+    const mark = markOf(text)
+    if (marks.includes(mark)) continue
+    const at = after.map((m) => (marks.indexOf(m) === marks.lastIndexOf(m) ? marks.indexOf(m) : -1)).find((i) => i >= 0) ?? lines.length - 1
+    if (at >= 0 && lines[at] === bare(lines[at])) lines[at] += end // the last line, with no end of its own
+    lines.splice(at + 1, 0, text + end)
+    marks.splice(at + 1, 0, mark)
+  }
+  if (lines.length > count) await replaceIndex({ ...was, after: lines.join('') })
+  return true
 }
 
 /** The index written whole: beside it first, then renamed over it, while it still is as it was read. */
@@ -2881,8 +3100,7 @@ async function switchTo(root, from, to) {
 }
 
 /** Now, in local time, as a folder is named by it: `YYYYMMDD-HHMMSS`. */
-function stampNow() {
-  const d = new Date()
+function stampNow(d = new Date()) {
   const two = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`
 }

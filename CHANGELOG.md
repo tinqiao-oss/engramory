@@ -9,13 +9,15 @@ Code and dsh, expect rough edges (see SKILL.md §8 / §9).
 ## 2.3.0 — 2027-01-02
 
 The dsh plugin's memory page now shows when each note was saved, sorts by it, and can delete
-a note.
+a note and restore it.
 
 - **dsh: delete a note on the memory page** (#25). The bin at the right of a note, or of an
-  archived one, asks first. The note is copied to `.engramory-memory.deleted/<date-time>/` in
-  dsh's home folder and checked before it leaves the store, and the index line that only
-  points to it goes too. **The plugin never empties that folder: to be rid of a note for good,
-  delete it there.** A line that also links to something else stays, and the page says so.
+  archived one, asks first; the index line that only points to it goes too. A line that also
+  links to something else stays, and the page says so.
+- **dsh: deleted notes are kept under *Deleted*, below the archive.** *Restore* puts one back
+  in its store and its line back in the index, and never overwrites a note; *Empty* deletes
+  them all for good. They are in `.engramory-memory.deleted/` in dsh's home folder, which the
+  plugin does not empty by itself.
 - **dsh: each note shows the day it was saved, and *Newest first* sorts by it** (#26). The day
   is the one the note says (`created`, and `updated` if later); for a note that says none,
   the day its file last changed, marked as such.

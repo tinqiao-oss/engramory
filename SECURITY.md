@@ -57,9 +57,13 @@ with details and a minimal repro. We aim to acknowledge within a few business da
   in a store the page listed, or in its `archive/`, never a link and never the index, named
   by the store's id, its directory and the file's name. It is copied to
   `.engramory-memory.deleted/` in the dsh home and read back first. So a deleted note,
-  a project store's included, stays readable there until the user deletes it: do not take
-  the button for erasure. The route is for the owner's signed-in browser, as the others
-  are, and no tool of the model's reaches it; a model with a shell deletes files without it.
+  a project store's included, stays readable there until the user empties *Deleted* on the
+  same page: that removes the copies the page listed and their records, an ordinary file
+  removal that leaves whatever backups, synced copies or snapshots of the disk there are. A
+  record holds the lines the index lost to its own note, and only hashes of the lines around
+  them. *Restore* writes a note back only where nothing has its name. The routes are for the
+  owner's signed-in browser, as the others are, and no tool of the model's reaches them; a
+  model with a shell deletes files without them.
 - **Memory is attacker-influenceable input.** Another process, a synced document or a
   manipulated earlier session can alter the files, and a tampered `feedback` note is a
   *stored prompt injection*. Engramory does not authenticate memory: recall is advisory

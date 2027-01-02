@@ -875,7 +875,7 @@ test('client: the memory page\'s how-to is open only while there is no memory', 
   assert.equal(howTo().props.open, false)
   assert.equal(textOf(findAll(howTo(), (n) => n.type === 'summary')[0]), zh.howTo)
   assert.deepEqual(findAll(howTo(), (n) => n.type === 'li').map(textOf),
-    [zh.howToSay, zh.howToRecall, zh.howToEdit, zh.howToRestore, zh.howToImport + ' ' + zh.importCopy, zh.howToMove, zh.howToSocial])
+    [zh.howToSay, zh.howToRecall, zh.howToEdit, zh.howToImport + ' ' + zh.importCopy, zh.howToMove, zh.howToSocial])
   const openFor = async (stores) => {
     const page = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ stores }) }, { zh: true })
     await page.view.settle()
@@ -1119,7 +1119,7 @@ const DELETE = 'api/engramory/memory/delete'
 /** The bin of the row that shows `name`. */
 const binOf = (tree, name) => findAll(tree, (n) => n.props.className === 'eng-delete' && n.props['aria-label'] === `删除 ${name}`)[0]
 
-test('client: a note is deleted only once confirmed under its row, then the page lists again and says where its copy is', async () => {
+test('client: a note is deleted only once confirmed under its row, then the page lists again and says so', async () => {
   let gone = false
   const { view, sent, zh } = await memoryPage({
     [`GET ${MEMORY}`]: () => (gone ? memoryData({ stores: [{ ...memoryData().stores[0], notes: [{ name: 'who.md', type: 'user' }] }] }) : memoryData()),
@@ -1145,7 +1145,126 @@ test('client: a note is deleted only once confirmed under its row, then the page
   assert.deepEqual(posts(), [{ url: DELETE, method: 'POST', body: { store: 'user', dir: memoryData().stores[0].dir, file: 'a-note.md' } }])
   assert.deepEqual(rowsOf(view.tree).map(([, name]) => name), ['who', 'moments-2026-09'])
   assert.deepEqual(asked(), [])
-  assert.ok(textOf(view.tree).includes('已删除 a-note，备份在 C:\\h\\.engramory-memory.deleted\\20270102-120000。'))
+  assert.ok(textOf(view.tree).includes('已删除 a-note。'))
+})
+
+const TRASHED = 'api/engramory/memory/deleted'
+const KEPT = [{ id: '20270102-120000-2', file: 'a-note.md', dir: 'C:\\h\\store' }, { id: '20261231-235959', file: 'old.md', dir: 'C:\\h\\store', archive: true }]
+/** The deleted notes' part of the page, and the line it is folded under. */
+const trashOf = (tree) => findAll(tree, (n) => n.props.className === 'eng-archive eng-trash')[0]
+const foldOf = (tree) => findAll(trashOf(tree), (n) => n.props.className === 'eng-fold')[0]
+const labelled = (tree, label) => findAll(tree, (n) => n.type === 'button' && n.props['aria-label'] === label)[0]
+
+test('client: deleted notes are folded under the only store\'s archive, or after the last of several', async () => {
+  const { view } = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ stores: [memoryData().stores[0]], deleted: KEPT }) }, { zh: true })
+  await view.settle()
+  assert.equal(textOf(foldOf(view.tree)), '已删除 2 份')
+  // folded until it is clicked
+  assert.deepEqual([foldOf(view.tree).props['aria-expanded'], rowsOf(trashOf(view.tree))], [false, []])
+  foldOf(view.tree).props.onClick()
+  await view.settle()
+  assert.equal(foldOf(view.tree).props['aria-expanded'], true)
+  const year = new Date().getFullYear()
+  const day = (y, text) => (y === year ? text : `${y}年${text}`)
+  assert.deepEqual(rowsOf(trashOf(view.tree)).map(([, name, meta]) => [name, meta]),
+    [['a-note', `${day(2027, '1月2日')}删除`], ['old', `${day(2026, '12月31日')}删除`]])
+  const store = findAll(view.tree, (n) => n.type === 'section' && n.props.className === 'eng-store')
+  assert.ok(trashOf(store[0]))
+  const several = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ deleted: KEPT, deletedMore: true }) }, { zh: true })
+  await several.view.settle()
+  const stores = findAll(several.view.tree, (n) => n.type === 'section' && n.props.className === 'eng-store')
+  assert.deepEqual([stores.length > 1, stores.some((s) => trashOf(s))], [true, false])
+  assert.match(textOf(foldOf(several.view.tree)), /2 份以上/)
+  // none kept: no line for it; and no store at all does not hide what is kept
+  const none = await memoryPage({}, { zh: true })
+  await none.view.settle()
+  assert.equal(trashOf(none.view.tree), undefined)
+  const empty = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ stores: [], global: 'absent', deleted: KEPT }) }, { zh: true })
+  await empty.view.settle()
+  assert.ok(trashOf(empty.view.tree))
+})
+
+test('client: a deleted note is opened, and put back at once', async () => {
+  let deleted = KEPT
+  const { view, sent, zh } = await memoryPage({
+    [`GET ${MEMORY}`]: () => memoryData({ deleted }),
+    [`POST ${MEMORY}`]: { ok: true },
+    [`POST ${TRASHED}`]: () => { deleted = deleted.slice(1); return { ok: true, left: true } },
+  }, { zh: true })
+  await view.settle()
+  foldOf(view.tree).props.onClick()
+  await view.settle()
+  const posts = () => sent.filter((s) => s.method === 'POST').map(({ url, body }) => [url, body])
+  findAll(trashOf(view.tree), (n) => n.type === 'button' && n.props.className === 'eng-row')[0].props.onClick()
+  await view.settle()
+  assert.deepEqual(posts(), [[MEMORY, { deleted: KEPT[0].id }]])
+  assert.ok(textOf(view.tree).includes(zh.opened.replace('{name}', 'a-note')))
+  labelled(view.tree, '恢复 a-note').props.onClick()
+  await view.settle()
+  assert.deepEqual(posts().at(-1), [TRASHED, { action: 'restore', id: KEPT[0].id }])
+  assert.ok(textOf(view.tree).includes(zh.restoredLeft.replace('{name}', 'a-note')))
+  assert.deepEqual(rowsOf(trashOf(view.tree)).map(([, name]) => name), ['old'])
+  assert.equal(binOf(trashOf(view.tree), 'old'), undefined) // no bin of its own: they go together
+})
+
+test('client: the deleted notes are emptied from their folded line, all that are listed, only once confirmed', async () => {
+  let deleted = KEPT
+  const { view, sent, zh } = await memoryPage({
+    [`GET ${MEMORY}`]: () => memoryData({ deleted }),
+    [`POST ${TRASHED}`]: () => { deleted = undefined; return { ok: true } },
+  }, { zh: true })
+  await view.settle()
+  const posts = () => sent.filter((s) => s.method === 'POST').map(({ url, body }) => [url, body])
+  button(trashOf(view.tree), zh.empty).props.onClick()
+  await view.settle()
+  assert.equal(foldOf(view.tree).props['aria-expanded'], false)
+  assert.deepEqual(textsOf(view.tree, 'eng-confirm-text'), [`清空已删除的 2 份？${zh.emptyHint}`])
+  button(view.tree, zh.deleteNo).props.onClick()
+  await view.settle()
+  assert.deepEqual([textsOf(view.tree, 'eng-confirm-text'), posts()], [[], []])
+  button(trashOf(view.tree), zh.empty).props.onClick()
+  await view.settle()
+  findAll(trashOf(view.tree), (n) => n.props.className === 'eng-btn eng-btn-danger')[0].props.onClick()
+  await view.settle()
+  assert.deepEqual(posts(), [[TRASHED, { action: 'empty', ids: KEPT.map(({ id }) => id) }]])
+  assert.ok(textOf(view.tree).includes(zh.emptied))
+  assert.equal(trashOf(view.tree), undefined)
+})
+
+test('client: a deleted note that did not go back says why under its row; an emptying, under its line', async () => {
+  for (const [error, key] of [['exists', 'restoreExists'], ['noStore', 'restoreNoStore'], ['busy', 'deleteBusy'], ['timeout', 'deleteTimeout']]) {
+    const { view, zh } = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ deleted: KEPT }),
+      [`POST ${TRASHED}`]: { status: 409, body: { ok: false, error } } }, { zh: true })
+    await view.settle()
+    foldOf(view.tree).props.onClick()
+    await view.settle()
+    const said = () => textsOf(trashOf(view.tree), 'eng-confirm-error')
+    labelled(view.tree, '恢复 old').props.onClick()
+    await view.settle()
+    assert.deepEqual(said(), [zh[key]])
+    button(trashOf(view.tree), zh.empty).props.onClick()
+    await view.settle()
+    assert.deepEqual(said(), []) // asked afresh
+    findAll(trashOf(view.tree), (n) => n.props.className === 'eng-btn eng-btn-danger')[0].props.onClick()
+    await view.settle()
+    assert.deepEqual(said(), [zh[key]])
+  }
+})
+
+test('client: the name filter finds deleted notes too; a type\'s tab leaves them out', async () => {
+  const { view } = await memoryPage({ [`GET ${MEMORY}`]: memoryData({ deleted: KEPT }) }, { zh: true })
+  await view.settle()
+  const filter = findAll(view.tree, (n) => n.type === 'input' && n.props.type === 'search')[0]
+  filter.props.onChange({ target: { value: 'OLD' } })
+  await view.settle()
+  assert.deepEqual(rowsOf(trashOf(view.tree)).map(([, name]) => name), ['old'])
+  assert.equal(foldOf(view.tree).props['aria-expanded'], true)
+  assert.equal(button(trashOf(view.tree), '清空'), undefined) // it would take more than is shown
+  filter.props.onChange({ target: { value: '' } })
+  await view.settle()
+  findAll(view.tree, (n) => n.props.className === 'eng-tab' && n.props['data-type'] === 'user')[0].props.onClick()
+  await view.settle()
+  assert.equal(trashOf(view.tree), undefined)
 })
 
 test('client: an archived note is deleted as one; what did not go says why, in place', async () => {
@@ -1199,7 +1318,7 @@ test('client: notes can be deleted where dsh cannot open files, and an index lef
   await view.settle()
   button(view.tree, zh.deleteYes).props.onClick()
   await view.settle()
-  assert.ok(textOf(view.tree).includes(zh.deletedLeft.replace('{name}', 'who').replace('{backup}', '/h/d')))
+  assert.ok(textOf(view.tree).includes(zh.deletedLeft.replace('{name}', 'who')))
 })
 
 test('client: a type tab keeps that type\'s notes, with the name filter, and lets go once a refresh leaves none', async () => {

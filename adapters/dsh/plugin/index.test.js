@@ -2750,6 +2750,7 @@ test('settings routes: none without a web server, one exact route for both metho
   assert.deepEqual(routes.map((r) => [r.path, r.methods.join(), r.requestBody]),
     [['/api/engramory/settings', 'GET,POST', 'buffered'], ['/api/engramory/memory', 'GET,POST', 'buffered'],
       ['/api/engramory/memory/delete', 'POST', 'buffered'],
+      ['/api/engramory/memory/deleted', 'POST', 'buffered'],
       ['/api/engramory/store', 'GET,POST', 'buffered'], ['/api/engramory/store/pick', 'POST', 'buffered']])
 })
 
@@ -2779,7 +2780,7 @@ test('settings POST on a row still set to social mode takes it out, and the memo
 })
 
 test('settings route: served by the bundle\'s own row, never by a second row of the package', () => {
-  assert.equal(webMount({}, { rowId: 'engramory' }).routes.length, 5) // settings, memory and its deletions, store and its chooser
+  assert.equal(webMount({}, { rowId: 'engramory' }).routes.length, 6) // settings, memory, deleting and the deleted, store and its chooser
   // a second row would claim the same paths, or claim them first and have the page save it
   assert.equal(webMount({}, { rowId: 'engramory-2' }).routes.length, 0)
 })
@@ -3504,9 +3505,10 @@ test('memory GET: each note comes with the days it says, and when its file last 
 // --- deleting a note (the delete route) ---
 
 const DELETED = '.engramory-memory.deleted'
+const RECORD = 'deleted.json'
 /** Delete through the route `m` mounted, under `home`; `dir` is the store's as the page lists it. */
-const deleting = (home, m) => (body) => withHomeAsync(home, async () => {
-  const route = m.routes.find((r) => r.path === '/api/engramory/memory/delete')
+const deleting = (home, m, path = '/api/engramory/memory/delete') => (body) => withHomeAsync(home, async () => {
+  const route = m.routes.find((r) => r.path === path)
   const response = await route.fetch(new Request(`http://127.0.0.1${route.path}`, { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) }))
   return { status: response.status, body: await response.json() }
@@ -3532,10 +3534,14 @@ test('delete: the note goes to a folder of its own in the home, and its line out
   assert.equal(status, 200)
   assert.deepEqual(Object.keys(body), ['ok', 'backup'])
   assert.equal(dirname(body.backup), join(home, DELETED))
-  assert.match(basename(body.backup), /^\d{8}-\d{6}$/)
+  assert.match(basename(body.backup), /^\d{8}-\d{6}-\d{3}$/)
   assert.deepEqual(treeOf(dir), { [INDEX]: '\uFEFF# 记忆\r\n\r\n- [b](b.md) — 第二条\r\n', 'b.md': noteOf('user') })
-  // what went can be put back: the note under its own name, and the index as it was
-  assert.deepEqual(treeOf(body.backup), { [INDEX]: index, 'a.md': noteOf('user') })
+  // kept: the note under its own name, where it was, and the lines that went — no other note's
+  const { [RECORD]: record, ...kept } = treeOf(body.backup)
+  assert.deepEqual(kept, { 'a.md': noteOf('user') })
+  const { lines, ...was } = JSON.parse(record)
+  assert.deepEqual(was, { version: 1, file: 'a.md', kind: 'user', dir })
+  assert.deepEqual(lines.map((l) => l.text), ['- [a](a.md) — 第一条', '* [a again](<./a.md> "t") · [why](a.md#why)', '1. [a](a.md)'])
   // gone from the listing, whose check-up finds nothing to put right
   const listed = await withHomeAsync(home, () => memoryMount().call())
   assert.deepEqual(listed.body.stores[0].notes.map((n) => n.name), ['b.md'])
@@ -3577,10 +3583,10 @@ test('delete: an archived note, and not the note of its name beside the archive'
   assert.equal(body.ok, true)
   assert.deepEqual(treeOf(dir), { [INDEX]: '- [x](x.md)\n', 'x.md': noteOf('user') })
   assert.equal(treeOf(body.backup)['x.md'], noteOf('moment'))
-  // an old index in the archive, of the index's own name: both are kept
+  // an old index in the archive, of the index's own name
   const old = homeStore('del-archive-index', { [INDEX]: '- [old](archive/MEMORY.md)\n', 'archive/MEMORY.md': '# old' })
   const reply = await deleting(old.home, storeMount(old.home))({ store: 'user', dir: old.dir, file: INDEX, archive: true })
-  assert.deepEqual(treeOf(reply.body.backup), { [INDEX]: '# old', [`index-${INDEX}`]: '- [old](archive/MEMORY.md)\n' })
+  assert.equal(treeOf(reply.body.backup)[INDEX], '# old')
   assert.deepEqual(treeOf(old.dir), { [INDEX]: '' })
 })
 
@@ -3590,7 +3596,8 @@ test('delete: a note no index names, and one in a store with no index, go as wel
     const { body } = await deleting(home, storeMount(home))({ store: 'user', dir, file: 'a.md' })
     assert.deepEqual([body.ok, body.left], [true, undefined])
     assert.equal(fs.existsSync(join(dir, 'a.md')), false)
-    assert.deepEqual(treeOf(body.backup), { 'a.md': 'x' }) // an index not touched is not copied
+    const { [RECORD]: record, ...kept } = treeOf(body.backup)
+    assert.deepEqual([kept, JSON.parse(record).lines], [{ 'a.md': 'x' }, undefined])
   }
 })
 
@@ -3724,7 +3731,7 @@ test('delete: an index that cannot be rewritten, or not safely, stays whole, and
   assert.deepEqual(fs.readFileSync(join(odd.dir, INDEX)), gbk)
 })
 
-test('delete: one at a time, and none while the store is moved; two that second keep two folders', async () => {
+test('delete: one at a time, and none while the store is moved; two keep two folders', async () => {
   const { home, dir } = homeStore('del-busy', { [INDEX]: '# Memory\n', 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' })
   const m = storeMount(home)
   const ask = deleting(home, m)
@@ -3742,6 +3749,237 @@ test('delete: one at a time, and none while the store is moved; two that second 
   assert.equal((await ask({ store: 'user', dir: to, file: 'c.md' })).status, 200)
   // and the store is not moved into where deleted notes are kept
   assert.equal((await m.move(join(home, DELETED))).status, 400)
+})
+
+// --- the deleted notes: listed, put back, deleted for good ---
+
+/** Delete `files` of the global store under `home`, one after another: each one's folder name. */
+async function deletedFrom(home, m, dir, ...files) {
+  const ids = []
+  for (const file of files) {
+    const archive = file.startsWith('archive/')
+    const { body } = await deleting(home, m)({ store: 'user', dir, file: basename(file), ...(archive ? { archive } : {}) })
+    assert.equal(body.ok, true, file)
+    ids.push(basename(body.backup))
+  }
+  return ids
+}
+/** Act on deleted notes through their route: `restore` one, or `empty` of some. */
+const acting = (home, m) => (action, ...ids) => deleting(home, m, '/api/engramory/memory/deleted')(
+  action === 'restore' ? { action, id: ids[0] } : { action, ids })
+const listedIn = async (home, config) => (await withHomeAsync(home, () => memoryMount(config).call())).body
+
+test('deleted: a note put back is where it was, its line too, byte for byte, and its copy is gone', async () => {
+  const index = '\uFEFF# 记忆\r\n\r\n## 用户\r\n- [a](a.md) — 第一条\r\n- [b](b.md) — 第二条\r\n\r\n## 归档\r\n- [old](archive/old.md)\r\n'
+  const files = { [INDEX]: index, 'a.md': noteOf('user'), 'b.md': noteOf('user'), 'archive/old.md': noteOf('moment') }
+  const { home, dir } = homeStore('und', files)
+  utimesSync(join(dir, 'b.md'), new Date(1790000000000), new Date(1790000000000))
+  const m = storeMount(home)
+  const act = acting(home, m)
+  const sorted = (text) => text.split('\r\n').sort()
+  for (const order of [[2, 1, 0], [0, 1, 2]]) { // the last one first; then in any order, where neighbours may change places
+    const ids = await deletedFrom(home, m, dir, 'a.md', 'b.md', 'archive/old.md')
+    fs.rmSync(join(dir, 'archive'), { recursive: true }) // an empty folder a sync client took away
+    const { deleted } = await listedIn(home)
+    assert.deepEqual(deleted, [{ id: ids[2], file: 'old.md', dir, archive: true }, { id: ids[1], file: 'b.md', dir },
+      { id: ids[0], file: 'a.md', dir }])
+    for (const i of order) assert.deepEqual(await act('restore', ids[i]), { status: 200, body: { ok: true } })
+    const now = treeOf(dir)
+    if (order[0] === 2) assert.deepEqual(now, files)
+    assert.deepEqual({ ...now, [INDEX]: sorted(now[INDEX]) }, { ...files, [INDEX]: sorted(index) })
+    assert.equal(fs.statSync(join(dir, 'b.md')).mtimeMs, 1790000000000) // its day on the page is the same
+    assert.deepEqual(readdirSync(join(home, DELETED)), [])
+    assert.equal((await listedIn(home)).deleted, undefined)
+  }
+})
+
+test('deleted: in an index changed since, the line goes under its heading, else last, and never in twice', async () => {
+  const before = '# Memory\n## User\n- [x](x.md)\n- [a](a.md) — who\n'
+  for (const [now, then] of [
+    ['# Memory\n## User\n- [x](x.md) — renamed\n- [y](y.md)\n', '# Memory\n## User\n- [a](a.md) — who\n- [x](x.md) — renamed\n- [y](y.md)\n'],
+    ['- [x](x.md)\n\n- [x](x.md)\n## User\n## User', '- [x](x.md)\n\n- [x](x.md)\n## User\n## User\n- [a](a.md) — who\n'],
+    ['', '- [a](a.md) — who\n'],
+    ['# Memory\n- [a](a.md) — who\n', '# Memory\n- [a](a.md) — who\n'],
+  ]) {
+    const { home, dir } = homeStore('und-index', { [INDEX]: before, 'a.md': 'a', 'x.md': 'x' })
+    const m = storeMount(home)
+    const [id] = await deletedFrom(home, m, dir, 'a.md')
+    writeFileSync(join(dir, INDEX), now, 'utf8')
+    assert.deepEqual((await acting(home, m)('restore', id)).body, { ok: true })
+    assert.equal(treeOf(dir)[INDEX], then)
+  }
+})
+
+test('deleted: a crafted index, all of it pointers to one note, holds nothing up', async () => {
+  const { home, dir } = homeStore('und-crafted', { [INDEX]: `# M\n${'- [a](a.md)\n'.repeat(80000)}`, 'a.md': 'a' })
+  const m = storeMount(home)
+  const began = Date.now()
+  const [id] = await deletedFrom(home, m, dir, 'a.md')
+  assert.deepEqual((await acting(home, m)('restore', id)).body, { ok: true })
+  assert.equal(treeOf(dir)[INDEX], '# M\n- [a](a.md)\n')
+  assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`)
+})
+
+test('deleted: nothing is written over, nor put back where its store is gone; the copy stays then', async () => {
+  const { home, dir } = homeStore('und-not')
+  const m = storeMount(home)
+  const act = acting(home, m)
+  const [id] = await deletedFrom(home, m, dir, 'a.md')
+  const kept = treeOf(join(home, DELETED))
+  writeFileSync(join(dir, 'a.md'), 'a newer one', 'utf8')
+  const before = treeOf(dir)
+  assert.deepEqual(await act('restore', id), { status: 409, body: { ok: false, error: 'exists' } })
+  assert.deepEqual(treeOf(dir), before)
+  // one that lands just as it is put back is not written over either
+  fs.unlinkSync(join(dir, 'a.md'))
+  const raced = await withPromises({ writeFile: (native) => async (p, ...rest) => {
+    if (String(p).endsWith('a.md')) writeFileSync(p, 'a newer one', 'utf8')
+    return native(p, ...rest)
+  } }, () => act('restore', id))
+  assert.deepEqual(raced, { status: 409, body: { ok: false, error: 'exists' } })
+  assert.deepEqual(treeOf(dir), before)
+  // a write cut short leaves no part of a note
+  fs.unlinkSync(join(dir, 'a.md'))
+  const full = await withPromises({ writeFile: (native) => async (p, bytes, ...rest) => {
+    await native(p, bytes.subarray(0, 3), ...rest)
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+  } }, () => act('restore', id))
+  assert.deepEqual(full, { status: 500, body: { ok: false, error: 'failed', detail: 'ENOSPC' } })
+  assert.equal(fs.existsSync(join(dir, 'a.md')), false)
+  // another program's file, come in the place of that part, is not taken for it
+  await withPromises({ writeFile: () => async (p) => {
+    writeFileSync(p, 'a newer one', 'utf8')
+    throw Object.assign(new Error('EIO'), { code: 'EIO' })
+  } }, () => act('restore', id))
+  assert.deepEqual(treeOf(dir), before)
+  fs.unlinkSync(join(dir, 'a.md'))
+  // taken away again while the index was written: the copy is the only one, and stays
+  const taken = await withPromises({ rename: (native) => async (...args) => {
+    fs.unlinkSync(join(dir, 'a.md'))
+    return native(...args)
+  } }, () => act('restore', id))
+  assert.deepEqual(taken, { status: 500, body: { ok: false, error: 'verify' } })
+  // a profile whose index is pinned elsewhere does not list that store
+  const other = scratch('und-pin')
+  writeFileSync(join(other, INDEX), '# Memory\n', 'utf8')
+  const pinned = storeMount(home, { indexPath: join(other, INDEX) })
+  assert.deepEqual(await acting(home, pinned)('restore', id), { status: 409, body: { ok: false, error: 'noStore' } })
+  assert.deepEqual(treeOf(join(home, DELETED)), kept)
+  assert.deepEqual(readdirSync(other), [INDEX])
+  assert.deepEqual((await act('restore', id)).body, { ok: true })
+})
+
+test('deleted: a note goes back to its own store: the global one where it is now, a project\'s', async () => {
+  const { home, dir } = homeStore('und-moved')
+  const repo = realpathSync.native(scratch('und-project'))
+  const project = join(repo, '.engramory-memory')
+  mkdirSync(join(repo, '.git'))
+  mkdirSync(project)
+  writeFileSync(join(project, INDEX), '- [a](a.md)\n', 'utf8')
+  writeFileSync(join(project, 'a.md'), noteOf('project'), 'utf8')
+  const m = storeMount(home)
+  let workspaces = [{ id: 'w1', path: repo }]
+  m.mountLate('workspaceRegistry', { list: () => workspaces })
+  const act = acting(home, m)
+  const [global] = await deletedFrom(home, m, dir, 'a.md')
+  const { body } = await deleting(home, m)({ store: 'ws:w1', dir: project, file: 'a.md' })
+  const to = join(scratch('und-moved-to'), 'vault')
+  assert.equal((await m.move(to)).body.ok, true)
+  assert.deepEqual((await act('restore', global)).body, { ok: true })
+  assert.equal(treeOf(to)['a.md'], noteOf('user'))
+  assert.equal(treeOf(to)[INDEX], '- [a](a.md) — who the user is\n')
+  workspaces = []
+  assert.equal((await act('restore', basename(body.backup))).body.error, 'noStore')
+  workspaces = [{ id: 'w2', path: repo }] // added again, under another id
+  assert.deepEqual((await act('restore', basename(body.backup))).body, { ok: true })
+  assert.deepEqual(treeOf(project), { [INDEX]: '- [a](a.md)\n', 'a.md': noteOf('project') })
+})
+
+test('deleted: an index that cannot take its line back stays whole, the note is back, and the page is told', async () => {
+  const { home, dir } = homeStore('und-left')
+  const m = storeMount(home)
+  const [id] = await deletedFrom(home, m, dir, 'a.md')
+  const gbk = Buffer.from([0x2d, 0x20, 0xbc, 0xc7, 0xd2, 0xe4, 0x0a])
+  writeFileSync(join(dir, INDEX), gbk)
+  assert.deepEqual((await acting(home, m)('restore', id)).body, { ok: true, left: true })
+  assert.deepEqual(fs.readFileSync(join(dir, INDEX)), gbk)
+  assert.equal(treeOf(dir)['a.md'], noteOf('user'))
+  assert.deepEqual(readdirSync(join(home, DELETED)), [])
+})
+
+test('deleted: emptied are the notes the page listed, and no trace of them is in what is kept of another', async () => {
+  const { home, dir } = homeStore('purge', { [INDEX]: '# Memory\n- [a](a.md) — secret words\n\n- [b](b.md) — bee\n', 'a.md': 'a', 'b.md': 'b' })
+  const m = storeMount(home)
+  const act = acting(home, m)
+  const [b, a] = await deletedFrom(home, m, dir, 'b.md', 'a.md')
+  const before = treeOf(dir)
+  writeFileSync(join(home, DELETED, a, 'mine.txt'), 'put here by the user', 'utf8')
+  assert.deepEqual(await act('empty', a), { status: 200, body: { ok: true } })
+  const kept = treeOf(join(home, DELETED))
+  assert.deepEqual(Object.keys(kept).sort(), [`${a}/mine.txt`, `${b}/b.md`, `${b}/${RECORD}`].sort())
+  assert.ok(!JSON.stringify(kept).includes('secret words'))
+  assert.deepEqual((await listedIn(home)).deleted.map((d) => d.id), [b])
+  assert.deepEqual(treeOf(dir), before)
+  // one that went meanwhile is no failure; there is nothing to put back then
+  assert.deepEqual(await act('empty', a), { status: 200, body: { ok: true } })
+  assert.deepEqual(await act('restore', a), { status: 404, body: { ok: false, error: 'missing' } })
+  // held by another program: it stays and is listed still, the rest goes
+  const holding = (fn) => withPromises({ unlink: (native) => async (p) => {
+    if (String(p).endsWith('b.md')) throw Object.assign(new Error('EIO'), { code: 'EIO' })
+    return native(p)
+  } }, fn)
+  assert.deepEqual(await holding(() => act('empty', b)), { status: 500, body: { ok: false, error: 'failed', detail: 'EIO' } })
+  writeFileSync(join(dir, 'c.md'), 'c', 'utf8')
+  const [c] = await deletedFrom(home, m, dir, 'c.md')
+  assert.deepEqual(await holding(() => act('empty', c, b)), { status: 200, body: { ok: true, left: true } })
+  assert.deepEqual((await listedIn(home)).deleted.map((d) => d.id), [b])
+  assert.deepEqual(await act('empty', b), { status: 200, body: { ok: true } })
+  assert.equal((await listedIn(home)).deleted, undefined)
+})
+
+test('deleted: nothing but a deletion\'s own folder is acted on or listed', async () => {
+  const { home, dir } = homeStore('purge-refused')
+  const m = storeMount(home)
+  const act = acting(home, m)
+  const [id] = await deletedFrom(home, m, dir, 'a.md')
+  const put = (name, record) => {
+    mkdirSync(join(home, DELETED, name))
+    writeFileSync(join(home, DELETED, name, 'x.md'), 'x', 'utf8')
+    if (record !== undefined) writeFileSync(join(home, DELETED, name, RECORD), record, 'utf8')
+  }
+  put('20270101-000000-000') // no record: its note never left the store
+  put('20270101-000001-000', '{ not json')
+  put('20270101-000002-000', JSON.stringify({ version: 1, file: '../../config.md', kind: 'user', dir }))
+  put('20270101-000003-000', JSON.stringify({ version: 1, file: 'x.txt', kind: 'user', dir }))
+  put('notes', JSON.stringify({ version: 1, file: 'x.md', kind: 'user', dir }))
+  writeFileSync(join(home, 'config.md'), 'config', 'utf8')
+  const before = treeOf(home)
+  assert.deepEqual((await listedIn(home)).deleted.map((d) => d.id), [id])
+  for (const name of ['', '.', '..', `../${DELETED}/${id}`, `${id}/`, 'notes', '20270101-000000-000', '20270101-000001-000', '20270101-000002-000', '20270101-000003-000']) {
+    assert.equal((await act('restore', name)).body.ok, false, name)
+    await act('empty', name)
+  }
+  const ask = deleting(home, m, '/api/engramory/memory/deleted')
+  for (const [body, field] of [['not json', 'body'], [[], 'body'], [{ action: 'restore' }, 'id'], [{ id }, 'action'], [{ id, action: 'purge' }, 'action'],
+    [{ action: 'empty' }, 'ids'], [{ action: 'empty', ids: id }, 'ids'], [{ action: 'empty', ids: [id, 1] }, 'ids'],
+    [{ action: 'empty', ids: Array(501).fill(id) }, 'ids']]) {
+    assert.deepEqual(await ask(body), { status: 400, body: { ok: false, error: 'invalid', field } })
+  }
+  assert.deepEqual(treeOf(home), before)
+  // and one change at a time, as deleting
+  const replies = await Promise.all([act('restore', id), act('empty', id)])
+  assert.deepEqual(replies.map((r) => r.body.error), [undefined, 'busy'])
+})
+
+test('deleted: a click opens the copy, as a note opens, and nothing else of the home', async () => {
+  const { home, dir } = homeStore('und-open')
+  const [id] = await deletedFrom(home, storeMount(home), dir, 'a.md')
+  const m = memoryMount({}, { opener: true })
+  const open = (deleted) => withHomeAsync(home, () => m.call('POST', { deleted }))
+  assert.deepEqual((await open(id)).body, { ok: true })
+  assert.deepEqual(m.opened.map((o) => o.path ?? o), [join(home, DELETED, id, 'a.md')])
+  for (const other of ['..', `${id}/..`, '20270101-000000-000', 5]) assert.notEqual((await open(other)).status, 200)
+  assert.equal(m.opened.length, 1)
 })
 
 test('memory GET: a store that cannot be read is left out and counted; one not there yet is neither', async () => {

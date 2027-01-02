@@ -165,19 +165,23 @@ On the memory page, click the bin at the right of a note, or of an archived one,
 confirm. Only you, signed in, can do that; the AI has no way to it. Telling the AI to
 "forget …" works too.
 
-- **A copy is kept first.** The note is copied to
-  `.engramory-memory.deleted/<date-time>/` in dsh's home folder and checked before it
-  leaves the store. Every store's go there, so a project's notes do not end up in the
-  project's git. The plugin never empties that folder: **to be rid of a note for good,
-  delete it there too**.
-- **The index follows.** The line that only points to that note goes with it, and the
-  whole index as it was is kept beside the copy. A line that links to anything else
-  or says something before its link, or an index that is not UTF-8, is left alone; the page says so, and the
-  AI can sort it out with *Copy tidy-up instructions*.
-- **To get one back,** copy it from there into the store and have the AI add it to the index.
+- **It can be restored.** Deleted notes are listed under *Deleted*, below the archive (with
+  several stores, below the last one); click a name to read it. *Restore* puts a note back in
+  the store it was in, and its line back in the index. If the store has a note of that name by
+  now, nothing is restored or overwritten. The archive is another thing: old notes the AI
+  folded away while tidying up, still in the store.
+- **Deleting for good.** Click *Empty* at the right of *Deleted* and confirm: all the notes in
+  it are gone and cannot be brought back. The plugin never empties it by itself.
+- **Where they are.** In `.engramory-memory.deleted/<date-time>/` in dsh's home folder: the
+  note, and a small record of the store it was in and the lines its index lost. The copy is
+  checked before the note leaves the store. Every store's go there, so a project's notes do not
+  end up in the project's git.
+- **The index follows.** The line that only points to that note goes with it. A line that
+  links to anything else or says something before its link, or an index that is not UTF-8, is
+  left alone; the page says so, and the AI can sort it out with *Copy tidy-up instructions*.
 - **What cannot be deleted is left as it is.** A note another program holds open, or one
-  that has just changed, stays, and the page says why. Nothing is deleted while the store
-  is being moved.
+  that has just changed, stays, and the page says why. Nothing is deleted or restored while
+  the store is being moved.
 
 ## Moving the store
 
