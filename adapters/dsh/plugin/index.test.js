@@ -3596,7 +3596,7 @@ test('delete: a note no index names, and one in a store with no index, go as wel
 
 test('delete: a project\'s note is kept in the home, not in the project', async () => {
   const home = scratch('del-project-home')
-  const repo = scratch('del-project')
+  const repo = realpathSync.native(scratch('del-project'))
   const dir = join(repo, '.engramory-memory')
   mkdirSync(join(repo, '.git'))
   mkdirSync(dir)
